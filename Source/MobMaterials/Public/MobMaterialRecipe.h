@@ -38,6 +38,28 @@ struct FMobLandscapeLayer
 	/** Physical material asset name to create or reuse. Only used when Build Project Outputs is on. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Layer")
 	FName PhysicalMaterial = NAME_None;
+
+	/**
+	 * How readily this layer takes footprints. 1 prints fully, 0 never does, for rock and paving.
+	 * Snow, dust or ash lying on top always takes them, whatever is underneath.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample", meta=(ClampMin="0", ClampMax="1", UIMin="0", UIMax="1"))
+	float TrampleStrength = 1.f;
+
+	/**
+	 * Gives this layer its own footprint look instead of the instance's Trample_Darkening and
+	 * Trample_RoughnessTarget. A covering of snow, dust or ash still uses the instance's.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample")
+	bool bOverrideTrampleLook = false;
+
+	/** Base colour multiplier where this layer is fully trodden. Near 1 for sand, which dents without staining. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample", meta=(EditCondition="bOverrideTrampleLook", ClampMin="0", ClampMax="1", UIMin="0", UIMax="1"))
+	float TrampleDarkening = 0.7f;
+
+	/** Roughness a fully trodden patch of this layer moves towards. Wet mud is smoother, dry sand stays rough. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample", meta=(EditCondition="bOverrideTrampleLook", ClampMin="0", ClampMax="1", UIMin="0", UIMax="1"))
+	float TrampleRoughnessTarget = 0.35f;
 };
 
 /**

@@ -210,6 +210,21 @@ Contrast only widens the band the interlock happens over; it never softens the i
 <tr><td><code>Trample_WPOFadeStart</code>, <code>Trample_WPOFadeLength</code></td><td>where the trench flattens out again with distance</td></tr>
 </table></div>
 
+<h3>Per layer</h3>
+
+<p>Each recipe layer has a <b>Trample</b> category. Leave every layer at its defaults and the master compiles exactly as above.</p>
+
+<div class="tw"><table>
+<tr><td><code>TrampleStrength</code></td><td>1 prints fully, 0 never does. Set 0 on rock and paving. Slope rock uses the strength of the layer it takes over with</td></tr>
+<tr><td><code>bOverrideTrampleLook</code></td><td>uses the two below for this layer instead of the instance's <code>Trample_Darkening</code> and <code>Trample_RoughnessTarget</code></td></tr>
+<tr><td><code>TrampleDarkening</code></td><td>base colour multiplier where this layer is fully trodden. Near 1 for sand, which dents without staining</td></tr>
+<tr><td><code>TrampleRoughnessTarget</code></td><td>roughness a fully trodden patch moves towards. Low for mud, high for dry sand</td></tr>
+</table></div>
+
+<p>Snow, dust or ash lying on top always takes prints with the instance's look, whatever layer is underneath.</p>
+
+<p><code>bTrampleWPO</code> follows <code>TrampleStrength</code> too, from the painted weights at each vertex: one weightmap tap per layer below 1. It has no height interlock and does not see a covering, so snow over rock shades a print but does not sink.</p>
+
 <p>The whole system - placing a volume, what writes it, what it costs and what it cannot do - is in <a href="weather.html#trample">Weather</a>.</p>
 
 <h2>Global grade</h2>

@@ -93,6 +93,14 @@ LAYERS = [
     ('SandSilt',    'SurfaceType4', 'PhysMat_Sand'),
 ]
 
+# How each layer takes footprints: (strength, darkening, roughness target). None for either look
+# value means the instance's Trample_ parameter. A layer missing here prints fully with that look.
+LAYER_TRAMPLE = {
+    'StonePaving': (0.0, None, None),
+    'Rock':        (0.0, None, None),
+    'SandSilt':    (1.0, 0.95, 0.8),
+}
+
 FIT = unreal.FunctionInputType
 CMOT = unreal.CustomMaterialOutputType
 
@@ -1203,6 +1211,95 @@ return float3(0.0f, 0.0f, -Sink);
 """
 
 
+def _trample_response(layer):
+    return LAYER_TRAMPLE.get(layer, (1.0, None, None))
+
+
+def _trample_is_uniform():
+    """True when every layer prints fully with the instance's look, so no response is needed."""
+    return all(_trample_response(layer) == (1.0, None, None) for layer, _s, _p in LAYERS)
+
+
+def _trample_response_code(rock_layer):
+    """How strongly, and with what look, the ground under each pixel takes a print.
+
+    Summed from the layer weights like the footstep surfaces are, then handed to slope rock where
+    the ground is steep and to the instance's own look where a covering lies on top.
+    """
+    def term(value, fallback):
+        return fallback if value is None else '%.4f' % value
+
+    strength, darkening, rough = [], [], []
+    for layer, _s, _p in LAYERS:
+        s, d, r = _trample_response(layer)
+        w = layer + 'W'
+        strength.append('%s * %.4f' % (w, s))
+        darkening.append('%s * %s' % (w, term(d, 'Darkening')))
+        rough.append('%s * %s' % (w, term(r, 'RoughnessTarget')))
+
+    rs, rd, rr = _trample_response(rock_layer)
+    total = ' + '.join(layer + 'W' for layer, _s, _p in LAYERS)
+    return '\n'.join([
+        'float Total = max(%s, MOB_EPS);' % total,
+        'float S = (%s) / Total;' % ' + '.join(strength),
+        'float D = (%s) / Total;' % ' + '.join(darkening),
+        'float R = (%s) / Total;' % ' + '.join(rough),
+        '',
+        'S = lerp(S, %.4f, SlopeMask);' % rs,
+        'D = lerp(D, %s, SlopeMask);' % term(rd, 'Darkening'),
+        'R = lerp(R, %s, SlopeMask);' % term(rr, 'RoughnessTarget'),
+        '',
+        '// A covering takes prints whatever it lies on, and looks like the covering when it does.',
+        'S = lerp(S, 1.0f, Cover);',
+        'D = lerp(D, Darkening, Cover);',
+        'R = lerp(R, RoughnessTarget, Cover);',
+        '',
+        'OutGradient = Gradient * S;',
+        'OutDarkening = D;',
+        'OutRoughnessTarget = R;',
+        'return Mask * S;',
+    ])
+
+
+def _trample_strength_is_uniform():
+    return all(_trample_response(layer)[0] == 1.0 for layer, _s, _p in LAYERS)
+
+
+def _trample_vertex_layers():
+    """Layers the vertex strength has to sample: the ones that resist prints, or every painted
+    layer when the base resists, because the base weight is what the others leave."""
+    base = LAYERS[0][0]
+    painted = [layer for layer, _s, _p in LAYERS[1:]]
+    if _trample_response(base)[0] < 1.0:
+        return painted
+    return [layer for layer in painted if _trample_response(layer)[0] < 1.0]
+
+
+def _trample_vertex_code(rock_layer, sampled):
+    """Footprint strength at a vertex, from the raw painted weights.
+
+    The height-blended weights only exist per pixel, so the sink reads the weightmaps directly:
+    no interlock, which a vertex spacing of a metre or so would not show anyway.
+    """
+    base = LAYERS[0][0]
+    lines = ['float S = 1.0f;']
+    for layer in sampled:
+        s = _trample_response(layer)[0]
+        if s < 1.0:
+            lines.append('S -= saturate(%sW) * %.4f;' % (layer, 1.0 - s))
+    base_s = _trample_response(base)[0]
+    if base_s < 1.0:
+        lines.append('S -= saturate(1.0f - (%s)) * %.4f;'
+                     % (' + '.join(l + 'W' for l in sampled) or '0.0f', 1.0 - base_s))
+    lines += [
+        'float Angle = degrees(acos(saturate(Normal.z)));',
+        'S = lerp(saturate(S), %.4f, smoothstep(SlopeStart, max(SlopeEnd, SlopeStart + MOB_EPS), Angle));'
+        % _trample_response(rock_layer)[0],
+        'return Depth * S;',
+    ]
+    return '\n'.join(lines)
+
+
 def build_trample_offset_function():
     """MF_MobTrampleOffset: how far a vertex sinks into a print.
 
@@ -2046,8 +2143,10 @@ def build_master_material():
                 ('WPODepth', 24.0, 'How far a full strength print sinks the ground, in world units'),
                 ('WPOFadeStart', 1500.0, 'Where the trench starts flattening out'),
                 ('WPOFadeLength', 1500.0, 'Over what distance it flattens completely')):
-            link(_param_scalar(mat, 'Trample_' + name, default, 'Trample', 0, oy, 10, desc=desc),
-                 '', offset, name.replace('WPO', '') if name != 'WPODepth' else 'Depth')
+            param = _param_scalar(mat, 'Trample_' + name, default, 'Trample', 0, oy, 10, desc=desc)
+            if name == 'WPODepth' and not _trample_strength_is_uniform():
+                param = _trample_vertex_depth(mat, param, wnormal, rock_layer, -300, oy)
+            link(param, '', offset, name.replace('WPO', '') if name != 'WPODepth' else 'Depth')
             oy += 50
 
         flat = _expr(mat, unreal.MaterialExpressionConstant3Vector, 300, -1080)
@@ -2111,13 +2210,42 @@ def build_master_material():
             link(surface[pin][0], surface[pin][1], applied, pin)
         for pin in ('Cavity', 'Height'):
             link(acc[pin][0], acc[pin][1], applied, pin)
-        link(trample, 'Mask', applied, 'Mask')
-        link(trample, 'Gradient', applied, 'Gradient')
-
+        look = {}
         ty = -400
         for name, default in (('Darkening', 0.7), ('RoughnessTarget', 0.35), ('NormalStrength', 1.0)):
-            link(_param_scalar(mat, 'Trample_' + name, default, 'Trample', 600, ty, 2), '', applied, name)
+            look[name] = _param_scalar(mat, 'Trample_' + name, default, 'Trample', 600, ty, 2)
             ty += 50
+        link(look['NormalStrength'], '', applied, 'NormalStrength')
+
+        if _trample_is_uniform():
+            link(trample, 'Mask', applied, 'Mask')
+            link(trample, 'Gradient', applied, 'Gradient')
+            link(look['Darkening'], '', applied, 'Darkening')
+            link(look['RoughnessTarget'], '', applied, 'RoughnessTarget')
+        else:
+            weight_pins = _layer_weight_pins(base_weight, blocks)
+            response = custom(mat, _trample_response_code(rock_layer), CMOT.CMOT_FLOAT1,
+                              [p[0] for p in weight_pins]
+                              + ['SlopeMask', 'Cover', 'Mask', 'Gradient', 'Darkening', 'RoughnessTarget'],
+                              [('OutGradient', CMOT.CMOT_FLOAT2), ('OutDarkening', CMOT.CMOT_FLOAT1),
+                               ('OutRoughnessTarget', CMOT.CMOT_FLOAT1)],
+                              650, -200, 'Trample per layer')
+            for pin, src, out in weight_pins:
+                link(src, out, response, pin)
+            link(slope, 'Mask', response, 'SlopeMask')
+            if accum is not None:
+                link(accum, 'Mask', response, 'Cover')
+            else:
+                link(_constant(mat, 0.0, 500, -150), '', response, 'Cover')
+            link(trample, 'Mask', response, 'Mask')
+            link(trample, 'Gradient', response, 'Gradient')
+            link(look['Darkening'], '', response, 'Darkening')
+            link(look['RoughnessTarget'], '', response, 'RoughnessTarget')
+
+            link(response, '', applied, 'Mask')
+            link(response, 'OutGradient', applied, 'Gradient')
+            link(response, 'OutDarkening', applied, 'Darkening')
+            link(response, 'OutRoughnessTarget', applied, 'RoughnessTarget')
 
         # Switched here rather than around the sample, so an instance with trample off compiles
         # none of the three taps: a static switch takes its dead branch with it.
@@ -2241,10 +2369,7 @@ def build_master_material():
     # The base layer takes the weight the painted layers left it, not its own painted weight,
     # which is zero everywhere nobody has painted. Zero there loses to anything at all, and slope
     # rock's noise is never quite zero, so untouched ground reported as rock.
-    phys_pins = [(layer + 'W',
-                  base_weight if index == 0 else blocks[layer][1],
-                  '' if index == 0 else 'Weight')
-                 for index, (layer, _s, _p) in enumerate(LAYERS)]
+    phys_pins = _layer_weight_pins(base_weight, blocks)
     phys_pins += [('SlopeMask', slope, 'Mask'), ('MossMask', moss, 'Mask'), ('WetMask', wet, 'Mask')]
 
     phys_code, phys_map = _physmat_code()
@@ -2289,6 +2414,36 @@ def build_master_material():
     _log('built M_%s, %d node(s), %d error(s)'
          % (MASTER_NAME, MEL.get_num_material_expressions(mat), len(errors)))
     return mat, errors
+
+
+def _trample_vertex_depth(mat, depth_param, wnormal, rock_layer, x, y):
+    """Trample_WPODepth scaled by how readily the painted ground under the vertex takes a print."""
+    sampled = _trample_vertex_layers()
+    node = custom(mat, _trample_vertex_code(rock_layer, sampled), CMOT.CMOT_FLOAT1,
+                  [l + 'W' for l in sampled] + ['Normal', 'SlopeStart', 'SlopeEnd', 'Depth'], [],
+                  x, y, 'Trample sink per layer')
+    for i, layer in enumerate(sampled):
+        sample = _expr(mat, unreal.MaterialExpressionLandscapeLayerSample, x - 300, y + 60 * i)
+        sample.set_editor_property('parameter_name', layer)
+        sample.set_editor_property('preview_weight', 0.0)
+        link(sample, '', node, layer + 'W')
+    link(wnormal, '', node, 'Normal')
+    link(_param_scalar(mat, 'SlopeRock_SlopeStart', 32.0, 'Slope Rock', x - 300, y - 100), '', node, 'SlopeStart')
+    link(_param_scalar(mat, 'SlopeRock_SlopeEnd', 55.0, 'Slope Rock', x - 300, y - 50), '', node, 'SlopeEnd')
+    link(depth_param, '', node, 'Depth')
+    return node
+
+
+def _layer_weight_pins(base_weight, blocks):
+    """(pin, node, output) per layer, named <Layer>W, for a Custom node summing over layers.
+
+    The base layer takes the weight the painted layers left it, not its own painted weight, which
+    is zero everywhere nobody has painted.
+    """
+    return [(layer + 'W',
+             base_weight if index == 0 else blocks[layer][1],
+             '' if index == 0 else 'Weight')
+            for index, (layer, _s, _p) in enumerate(LAYERS)]
 
 
 def _find_param(mat, name):
@@ -2553,6 +2708,14 @@ def build_material_instances():
     base = _get_or_create_instance('MI_' + MASTER_NAME, master)
     if BUILD_PROJECT_OUTPUTS:
         MEL.set_material_instance_static_switch_parameter_value(base, 'bUseRVT', True)
+    if INCLUDE_TRAMPLE:
+        trample_rt = unreal.load_asset(ROOT + '/Trample/RT_' + MASTER_NAME + 'Trample')
+        if trample_rt:
+            # The volume draws into this target; without the same asset on the instance the
+            # material reads the placeholder underneath and no print can ever appear.
+            MEL.set_material_instance_texture_parameter_value(base, 'TrampleMask', trample_rt)
+        else:
+            _log('MISSING trample render target for MI_' + MASTER_NAME)
     save(base)
 
     switch = _get_or_create_instance('MI_' + MASTER_NAME + '_Switch', base)

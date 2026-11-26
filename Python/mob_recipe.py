@@ -168,6 +168,7 @@ def apply_landscape(module, recipe):
 
     layers = recipe.get_editor_property('layers') or []
     parsed = []
+    trample = {}
     for entry in layers:
         layer = str(entry.get_editor_property('name'))
         if not layer or layer == 'None':
@@ -175,8 +176,13 @@ def apply_landscape(module, recipe):
         parsed.append((layer,
                        str(entry.get_editor_property('physical_surface')),
                        str(entry.get_editor_property('physical_material'))))
+        override = bool(entry.get_editor_property('override_trample_look'))
+        trample[layer] = (float(entry.get_editor_property('trample_strength')),
+                          float(entry.get_editor_property('trample_darkening')) if override else None,
+                          float(entry.get_editor_property('trample_roughness_target')) if override else None)
     if parsed:
         module.LAYERS = parsed
+        module.LAYER_TRAMPLE = trample
 
     module.BUILD_PROJECT_OUTPUTS = bool(recipe.get_editor_property('build_project_outputs'))
     module.RVT_DIR = _dir(recipe, 'runtime_virtual_texture_path', module.RVT_DIR)
