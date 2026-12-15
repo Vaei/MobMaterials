@@ -69,6 +69,10 @@ float2 MobParallaxOcclusion(Texture2D HeightTex, SamplerState HeightSampler, flo
 	const float2 MaxOffset = ViewTangent.xy / max(ViewTangent.z, 0.35f) * Amount;
 	const float StepSize = 1.0f / max((float)Steps, 1.0f);
 
+	// The loop exits per pixel, so its taps cannot take their own derivatives.
+	const float2 UVDdx = ddx(UV);
+	const float2 UVDdy = ddy(UV);
+
 	float2 Offset = 0.0f;
 	float RayHeight = 1.0f;
 	float LastRay = 1.0f;
@@ -77,7 +81,7 @@ float2 MobParallaxOcclusion(Texture2D HeightTex, SamplerState HeightSampler, flo
 	[loop]
 	for (int i = 0; i < Steps; ++i)
 	{
-		const float4 Tap = Texture2DSample(HeightTex, HeightSampler, UV - Offset);
+		const float4 Tap = Texture2DSampleGrad(HeightTex, HeightSampler, UV - Offset, UVDdx, UVDdy);
 		const float Sampled = lerp(Tap.r, Tap.a, HeightChannelIsAlpha);
 		if (Sampled >= RayHeight)
 		{
