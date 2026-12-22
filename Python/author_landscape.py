@@ -890,11 +890,12 @@ def build_moss_function():
 
 _CODE_WETNESS = """
 float Cavity = MobMicroCavity(Height, CavityBias, CavityContrast);
-float W = saturate(Amount * lerp(1.0f, Cavity, CavityAmount) + PaintWeight);
+float Rain = Amount * lerp(1.0f, Cavity, CavityAmount);
+float W = saturate(Rain + PaintWeight);
 
 // Standing water sits in the deepest part of the cavity, so it needs a harder threshold than
 // the damp darkening around it.
-float Puddle = saturate((Cavity - (1.0f - PuddleDepth)) * 8.0f) * W;
+float Puddle = saturate((Cavity - (1.0f - PuddleDepth)) * 8.0f) * saturate(Rain * PuddleAmount + PaintWeight);
 
 float3 Col = BaseColor * lerp(1.0f, Darkening, W);
 float Rough = lerp(Roughness, RoughnessTarget, W);
@@ -931,6 +932,7 @@ def build_wetness_function():
         ('CavityAmount',    1.0,  36, ''),
         ('PuddleDepth',     0.15, 37, 'How deep a crevice has to be before water stands in it'),
         ('PuddleRoughness', 0.05, 38, ''),
+        ('PuddleAmount',    1.0,  39, 'How far the weather fills puddles. Painted ones are always full'),
     ]
     ctl = {}
     y = 360
@@ -2079,7 +2081,24 @@ def build_master_material():
         src, out = acc[pin]
         link(src, out, wet, pin)
     link(wet_paint, '', wet, 'PaintWeight')
-    wet_defaults = [('Amount', 0.0), ('Darkening', 0.55), ('RoughnessTarget', 0.25),
+    # Rain is weather, so it comes from the collection and the terrain gets wet with everything on it.
+    # Wetness_Amount is a floor under it, for ground that is damp whatever the weather.
+    ensure_weather_parameters()
+    rain = {}
+    for i, param in enumerate(('Wetness', 'PuddleAmount')):
+        rain[param] = _expr(mat, unreal.MaterialExpressionCollectionParameter, -600, -700 + 60 * i)
+        rain[param].set_editor_property('collection', unreal.load_asset(WEATHER_MPC))
+        rain[param].set_editor_property('parameter_name', param)
+    rained = _expr(mat, unreal.MaterialExpressionMultiply, -450, -700)
+    link(rain['Wetness'], '', rained, 'A')
+    link(_param_scalar(mat, 'Wetness_LocalAmount', 1.0, 'Wetness', -600, -580, 0,
+                       desc='Scales the global wetness. 0 opts this instance out entirely'), '', rained, 'B')
+    wet_amount = _expr(mat, unreal.MaterialExpressionMax, -300, -700)
+    link(_param_scalar(mat, 'Wetness_Amount', 0.0, 'Wetness', -600, -520), '', wet_amount, 'A')
+    link(rained, '', wet_amount, 'B')
+    link(wet_amount, '', wet, 'Amount')
+    link(rain['PuddleAmount'], '', wet, 'PuddleAmount')
+    wet_defaults = [('Darkening', 0.55), ('RoughnessTarget', 0.25),
                     ('NormalFlatten', 0.4), ('CavityBias', 0.0), ('CavityContrast', 2.0),
                     ('CavityAmount', 1.0), ('PuddleDepth', 0.15), ('PuddleRoughness', 0.05)]
     wy = -400
@@ -2188,9 +2207,17 @@ def build_master_material():
 
         local = _param_scalar(mat, 'Accumulation_LocalAmount', 1.0, 'Accumulation', 300, -650, 0,
                               desc='Scales the global fall. 0 opts this instance out entirely')
-        amount = _expr(mat, unreal.MaterialExpressionMultiply, 450, -700)
-        link(fallen, '', amount, 'A')
-        link(local, '', amount, 'B')
+        weather = _expr(mat, unreal.MaterialExpressionMultiply, 400, -700)
+        link(fallen, '', weather, 'A')
+        link(local, '', weather, 'B')
+
+        # Painted snow lies there whatever the weather is doing, and more can still fall on it.
+        snow_paint = _expr(mat, unreal.MaterialExpressionLandscapeLayerSample, 300, -760)
+        snow_paint.set_editor_property('parameter_name', 'Snow')
+        snow_paint.set_editor_property('preview_weight', 0.0)
+        amount = _expr(mat, unreal.MaterialExpressionMax, 500, -700)
+        link(weather, '', amount, 'A')
+        link(snow_paint, '', amount, 'B')
         link(amount, '', accum, 'Amount')
 
         ay = -400
@@ -2371,6 +2398,8 @@ def build_master_material():
     # rock's noise is never quite zero, so untouched ground reported as rock.
     phys_pins = _layer_weight_pins(base_weight, blocks)
     phys_pins += [('SlopeMask', slope, 'Mask'), ('MossMask', moss, 'Mask'), ('WetMask', wet, 'Mask')]
+    if accum is not None:
+        phys_pins += [('SnowMask', accum, 'Mask')]
 
     phys_code, phys_map = _physmat_code()
     phys = custom(mat, phys_code, CMOT.CMOT_FLOAT1, [p[0] for p in phys_pins],
@@ -2470,10 +2499,11 @@ NEW_PHYSMATS = [
     ('PhysMat_Stone', 'SURFACE_TYPE8'),
     ('PhysMat_ForestFloor', 'SURFACE_TYPE3'),
     ('PhysMat_Mud', 'SURFACE_TYPE9'),
+    ('PhysMat_Snow', 'SURFACE_TYPE10'),
 ]
 
 # Overlay layers paint on top of the weight-blended set, so they must not take weight from it.
-OVERLAY_LAYERS = ['Moss', 'Wetness']
+OVERLAY_LAYERS = ['Moss', 'Wetness', 'Snow']
 
 
 def build_physical_materials():
@@ -2558,6 +2588,9 @@ _PHYSMAT_BUCKETS = [
 # Mud is what soil becomes when it is wet, so it is derived rather than summed from a paint layer.
 _PHYSMAT_MUD = ('Mud', 'PhysMat_Mud', 'OutMud')
 
+# Snow covers whatever it lies on, so it takes its share from every other surface.
+_PHYSMAT_SNOW = ('Snow', 'PhysMat_Snow', 'OutSnow')
+
 
 def _physmat_code():
     """The footstep surface body, summed from the layers this recipe actually paints.
@@ -2595,10 +2628,17 @@ def _physmat_code():
     if painted_mud:
         lines.append('%s = max(%s, %s);' % (_PHYSMAT_MUD[0], _PHYSMAT_MUD[0],
                                             ' + '.join(painted_mud)))
+    if INCLUDE_ACCUMULATION:
+        lines.append('float Bare = 1.0f - SnowMask;')
+        for var in [b[0] for b in used] + [_PHYSMAT_MUD[0]]:
+            lines.append('%s *= Bare;' % var)
+        lines.append('%s = saturate(SnowMask);' % _PHYSMAT_SNOW[2])
     lines.append('')
 
     out_map = [(physmat, out) for _var, physmat, out, _always in used]
     out_map.append((_PHYSMAT_MUD[1], _PHYSMAT_MUD[2]))
+    if INCLUDE_ACCUMULATION:
+        out_map.append((_PHYSMAT_SNOW[1], _PHYSMAT_SNOW[2]))
 
     # The bucket with no output pin is the one the node returns.
     returned = [var for var, _physmat, out, _always in used if not out]

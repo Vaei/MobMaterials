@@ -243,17 +243,18 @@ Wetness and accumulation are the two ends of the same storm. Ramp wetness up as 
 
 <h2>Terrain</h2>
 
-<p>The landscape master has its own wetness, and it is not the same system.</p>
+<p>The landscape master follows the same <code>Wetness</code> and <code>PuddleAmount</code> in <code>MPC_MobWeather</code>, with its own look.</p>
 
 <div class="tw"><table>
-<tr><td><code>Wetness_Amount</code></td><td>the global dial, plus a paintable <code>Wetness</code> layer for places that are always damp</td></tr>
+<tr><td><code>Wetness_LocalAmount</code></td><td>scales the global value. 0 opts out</td></tr>
+<tr><td><code>Wetness_Amount</code></td><td>the least the terrain is wet in any weather. Paint the <code>Wetness</code> layer for places that are always damp</td></tr>
 <tr><td><code>Darkening</code>, <code>RoughnessTarget</code>, <code>NormalFlatten</code></td><td>as above</td></tr>
 <tr><td><code>PuddleDepth</code>, <code>PuddleRoughness</code></td><td>standing water in the terrain's own cavity</td></tr>
 </table></div>
 
-<p>The wet mask also feeds the <b>physical material output</b>, so wet dirt reads as mud underfoot - the footstep sound follows the weather without anyone wiring it up.</p>
+<p>The wet mask also feeds the <b>physical material output</b>, so dirt painted wet reads as mud underfoot. Unreal bakes that into the landscape in the editor, so rain during play does not change it.</p>
 
-<p>Accumulation and trample are on the landscape master too, and behave as they do above. Terrain accumulation is gated by its <code>Amount</code> rather than by a switch, since it costs no samples either way; a paint layer with a slope mask is still the better answer where snow has to drift in one particular place rather than fall on everything at once.</p>
+<p>Accumulation and trample are on the landscape master too, and behave as they do above. Terrain accumulation is gated by its <code>Amount</code> rather than by a switch, since it costs no samples either way. Paint the <code>Snow</code> layer where snow should lie in one place.</p>
 
 <h2>What it costs</h2>
 

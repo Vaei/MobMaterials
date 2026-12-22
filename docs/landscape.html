@@ -191,7 +191,7 @@ Contrast only widens the band the interlock happens over; it never softens the i
 
 <p>There is no static switch: it is arithmetic on values the material already has, so <code>Amount</code> at 0 costs what a switch would have saved. The recipe's <b>Landscape Accumulation</b> decides whether it is in the master at all.</p>
 
-<p>A <b>paint layer with a slope mask</b> is still the better answer where snow has to drift in one particular place. This is for a fall that covers everything at once and can be driven from a single number. <a href="weather.html">Weather</a> has the numbers that separate snow from dust and ash.</p>
+<p>To keep snow in one place, paint the <code>Snow</code> layer there. It lies there in any weather and takes footprints. The ground under it uses <code>PhysMat_Snow</code> for footsteps. Create its layer info with the <b>+</b> in Landscape mode, without weight blending.</p>
 
 <h2>Trample</h2>
 
