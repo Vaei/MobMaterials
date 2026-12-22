@@ -10,6 +10,7 @@
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Kismet/KismetRenderingLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 namespace
 {
@@ -22,6 +23,33 @@ namespace
 	{
 		return FMath::Clamp(FMath::RoundToInt(Strength * (MobTrampleStrengthBuckets - 1)),
 			0, MobTrampleStrengthBuckets - 1);
+	}
+
+	/** The print's square, turned about its centre the way a rotated canvas tile is, as two triangles. */
+	void AppendStampQuad(TArray<FCanvasUVTri>& Triangles, const FMobTrampleStamp& Mark)
+	{
+		double Sin, Cos;
+		FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(static_cast<double>(Mark.Rotation)));
+		const double R = Mark.Radius;
+		const auto Corner = [&](double X, double Y)
+		{
+			return Mark.Centre + FVector2D(X * Cos - Y * Sin, X * Sin + Y * Cos);
+		};
+
+		const FVector2D P00 = Corner(-R, -R);
+		const FVector2D P10 = Corner(R, -R);
+		const FVector2D P11 = Corner(R, R);
+		const FVector2D P01 = Corner(-R, R);
+
+		FCanvasUVTri& A = Triangles.AddDefaulted_GetRef();
+		A.V0_Pos = P00; A.V0_UV = FVector2D(0, 0);
+		A.V1_Pos = P10; A.V1_UV = FVector2D(1, 0);
+		A.V2_Pos = P11; A.V2_UV = FVector2D(1, 1);
+
+		FCanvasUVTri& B = Triangles.AddDefaulted_GetRef();
+		B.V0_Pos = P00; B.V0_UV = FVector2D(0, 0);
+		B.V1_Pos = P11; B.V1_UV = FVector2D(1, 1);
+		B.V2_Pos = P01; B.V2_UV = FVector2D(0, 1);
 	}
 }
 
@@ -306,6 +334,8 @@ void AMobTrampleVolume::Flush(float DeltaSeconds)
 
 void AMobTrampleVolume::FlushNow(float Elapsed)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MobTrampleVolume::FlushNow);
+
 	if (!Mask || !StampMaterial)
 	{
 		return;
@@ -363,19 +393,25 @@ void AMobTrampleVolume::FlushNow(float Elapsed)
 	FVector2D Size = FVector2D::ZeroVector;
 	FDrawToRenderTargetContext Context;
 
+	// One triangle list per strength bucket: a rotated tile is a batch of its own, and every batch
+	// costs a render graph, which at a few hundred prints is a 20 ms hitch on each flush.
+	TMap<UMaterialInstanceDynamic*, TArray<FCanvasUVTri>> Batches;
+	for (const FMobTrampleStamp& Mark : Marks)
+	{
+		if (UMaterialInstanceDynamic* Instance = StampInstanceFor(StrengthOf(Mark)))
+		{
+			AppendStampQuad(Batches.FindOrAdd(Instance), Mark);
+		}
+	}
+
 	UKismetRenderingLibrary::ClearRenderTarget2D(this, Mask, FLinearColor::Black);
 	UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(this, Mask, Canvas, Size, Context);
 
 	if (Canvas)
 	{
-		for (const FMobTrampleStamp& Mark : Marks)
+		for (TPair<UMaterialInstanceDynamic*, TArray<FCanvasUVTri>>& Batch : Batches)
 		{
-			if (UMaterialInstanceDynamic* Instance = StampInstanceFor(StrengthOf(Mark)))
-			{
-				const FVector2D Extent(Mark.Radius * 2.0, Mark.Radius * 2.0);
-				Canvas->K2_DrawMaterial(Instance, Mark.Centre - Extent * 0.5, Extent,
-					FVector2D::ZeroVector, FVector2D::UnitVector, Mark.Rotation, FVector2D(0.5, 0.5));
-			}
+			Canvas->K2_DrawMaterialTriangle(Batch.Key, MoveTemp(Batch.Value));
 		}
 	}
 
