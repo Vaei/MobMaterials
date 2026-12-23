@@ -1,0 +1,40 @@
+// Copyright (c) Jared Taylor
+
+#pragma once
+
+// Shaped edges for the landscape material: one layer wins outright, along a line made of straight runs.
+// Included from Custom nodes as /MobMaterials/Public/MobLandscapeEdge.ush.
+
+#include "/MobMaterials/Public/MobLandscapeBombing.ush"
+
+/**
+ * Two channels of -1..1 noise, flat across each triangle of a grid whose sides are Size long. Added to a smooth
+ * mask, it turns the mask's contour into straight runs that meet at corners.
+ */
+float2 MobFacetNoise(float2 Position, float Size)
+{
+	Size = max(Size, 1.0f);
+
+	float3 W;
+	float2 V1, V2, V3;
+	MobTriangleGrid(Position / (Size * 3.4641016f), W, V1, V2, V3);
+	float2 Noise = (W.x * MobHash2(V1) + W.y * MobHash2(V2) + W.z * MobHash2(V3)) * 2.0f - 1.0f;
+
+	// Facets smaller than a couple of pixels would only shimmer.
+	float Pixel = max(length(ddx(Position)), length(ddy(Position)));
+	return Noise * saturate(Size / max(Pixel, MOB_EPS) * 0.25f - 0.5f);
+}
+
+/** Cuts a signed mask at zero, one pixel wide or Softness wide in mask units, whichever is more. */
+float MobCutEdge(float Signed, float Softness)
+{
+	// Clamped because the mask jumps where the pair of layers it compares changes.
+	float Width = max(clamp(fwidth(Signed), MOB_EPS, 0.25f), Softness);
+	return saturate(Signed / Width + 0.5f);
+}
+
+/** MobCutEdge that softens as Amount falls from 1, so a partly shaped edge has no hard step inside its fade. */
+float MobShapedEdge(float Signed, float Softness, float Amount)
+{
+	return MobCutEdge(Signed, max(Softness, 1.0f - saturate(Amount)));
+}

@@ -60,6 +60,13 @@ struct FMobLandscapeLayer
 	/** Roughness a fully trodden patch of this layer moves towards. Wet mud is smoother, dry sand stays rough. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample", meta=(EditCondition="bOverrideTrampleLook", ClampMin="0", ClampMax="1", UIMin="0", UIMax="1"))
 	float TrampleRoughnessTarget = 0.35f;
+
+	/**
+	 * Scatters the recipe's Edge Border Layer along the outside of this layer, like loose stones at
+	 * the foot of a rock. Two layers that both ask for it get none where they meet.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Layer")
+	bool bEdgeBorder = false;
 };
 
 /**
@@ -364,6 +371,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Landscape",
 		meta=(EditCondition="Kind == EMobMaterialKind::Landscape", EditConditionHides))
 	bool bLandscapeAccumulation = true;
+
+	/**
+	 * Adds shaped edges to the landscape master: one layer wins outright instead of blending into
+	 * the next, along a line made of straight runs rather than the curve of the brush.
+	 *
+	 * No extra samples. Slope rock is cut the same way. Instances can turn it back off with
+	 * bShapedEdges.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Landscape",
+		meta=(EditCondition="Kind == EMobMaterialKind::Landscape", EditConditionHides))
+	bool bLandscapeShapedEdges = false;
+
+	/**
+	 * Paint layer scattered along the edges of every layer that has Edge Border on, gravel for
+	 * example. Its own height decides where a piece shows, so it breaks up into whole stones.
+	 * Slope rock gets the border too when its layer asks for one.
+	 *
+	 * No extra samples. Leave it as None for no borders.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Landscape",
+		meta=(EditCondition="Kind == EMobMaterialKind::Landscape && bLandscapeShapedEdges", EditConditionHides))
+	FName EdgeBorderLayer = NAME_None;
 
 	/**
 	 * Adds trample: a world-space record of what has been walked through, darkening and denting the

@@ -169,6 +169,7 @@ def apply_landscape(module, recipe):
     layers = recipe.get_editor_property('layers') or []
     parsed = []
     trample = {}
+    bordered = set()
     for entry in layers:
         layer = str(entry.get_editor_property('name'))
         if not layer or layer == 'None':
@@ -176,6 +177,8 @@ def apply_landscape(module, recipe):
         parsed.append((layer,
                        str(entry.get_editor_property('physical_surface')),
                        str(entry.get_editor_property('physical_material'))))
+        if entry.get_editor_property('edge_border'):
+            bordered.add(layer)
         override = bool(entry.get_editor_property('override_trample_look'))
         trample[layer] = (float(entry.get_editor_property('trample_strength')),
                           float(entry.get_editor_property('trample_darkening')) if override else None,
@@ -200,15 +203,23 @@ def apply_landscape(module, recipe):
     module.LAYER_TEXTURE_ROOT = _dir(recipe, 'layer_texture_root', module.LAYER_TEXTURE_ROOT)
 
     module.INCLUDE_ACCUMULATION = bool(recipe.get_editor_property('landscape_accumulation'))
+    module.INCLUDE_SHAPED_EDGES = bool(recipe.get_editor_property('landscape_shaped_edges'))
+    module.BORDERED_LAYERS = bordered
+    border = str(recipe.get_editor_property('edge_border_layer'))
+    module.BORDER_LAYER = None if border in ('', 'None') else border
+    if module.BORDER_LAYER and module.BORDER_LAYER not in [entry[0] for entry in module.LAYERS]:
+        module._log('no layer named %s, so edges get no border' % border)
+        module.BORDER_LAYER = None
     _apply_weather(module, recipe)
     _apply_trample(module, recipe)
 
     module._log('%s: %d layer(s), %s, project outputs %s'
                 % (module.MASTER_NAME, len(module.LAYERS), module.ROOT,
                    'on' if module.BUILD_PROJECT_OUTPUTS else 'off'))
-    module._log('  debug %s, texture arrays %s'
+    module._log('  debug %s, texture arrays %s, shaped edges %s'
                 % ('on' if module.INCLUDE_DEBUG else 'off',
-                   'on' if module.TEXTURE_ARRAYS else 'off'))
+                   'on' if module.TEXTURE_ARRAYS else 'off',
+                   'on' if module.INCLUDE_SHAPED_EDGES else 'off'))
     module._log('  weather %s' % module.WEATHER_MPC)
     module._log('  accumulation %s, trample %s'
                 % ('on' if module.INCLUDE_ACCUMULATION else 'off',

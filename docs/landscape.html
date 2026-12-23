@@ -115,6 +115,34 @@ Contrast only widens the band the interlock happens over; it never softens the i
 
 <div data-shot="landscape.blend"></div>
 
+<h2>Shaped edges</h2>
+
+<p>Turn on <b>Landscape Shaped Edges</b> on the recipe and regenerate. Layers then meet along a firmer line made of straight runs with corners. Slope rock is cut the same way.</p>
+
+<p>If the runs barely show, paint the layer again with a softer brush. An edge can only move within the brush's falloff.</p>
+
+<div class="tw"><table>
+<tr><td><code>ShapedEdges_Amount</code></td><td>0 is the normal blend, 1 is a hard cut. The default is 0.75</td></tr>
+<tr><td><code>ShapedEdges_FacetSize</code></td><td>length of the straight runs, in cm</td></tr>
+<tr><td><code>ShapedEdges_FacetAmount</code></td><td>how far the runs stray from the painted line. 0 follows the brush</td></tr>
+<tr><td><code>ShapedEdges_Softness</code></td><td>widens the cut. 0 is one pixel</td></tr>
+<tr><td><code>bShapedEdges</code></td><td>turns it off for one instance</td></tr>
+</table></div>
+
+<h3>Stones along an edge</h3>
+
+<p>You can scatter one layer along the edges of another, like loose gravel around rock. Set <b>Edge Border Layer</b> on the recipe to <code>Gravel</code>, turn on <b>Edge Border</b> on the <code>Rock</code> layer and regenerate. Slope rock gets the stones too.</p>
+
+<p>If no stones show, raise <code>EdgeBorder_Fill</code>, or check that the border layer's height map has distinct bright stones.</p>
+
+<div class="tw"><table>
+<tr><td><code>EdgeBorder_Width</code></td><td>how far the stones reach from the edge, as a share of the paint's falloff</td></tr>
+<tr><td><code>EdgeBorder_Fill</code></td><td>how closely they lie at the edge</td></tr>
+<tr><td><code>bEdgeBorder</code></td><td>turns them off for one instance</td></tr>
+</table></div>
+
+<p><code>BlendHeightContrast</code> and <code>BlendHeightAmount</code> have less effect as <code>ShapedEdges_Amount</code> goes up, and none at 1.</p>
+
 <h2>Tiling break</h2>
 
 <p>Per layer, chosen by two static bools, so an unused tier compiles out entirely.</p>

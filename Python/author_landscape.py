@@ -19,6 +19,7 @@ assets that belong to a game rather than to the plugin - physical materials, lay
 types, runtime virtual textures - so their paths are yours to set and they are opt-in.
 """
 
+import math
 import sys
 
 import unreal
@@ -45,6 +46,25 @@ INCLUDE_DEBUG = True
 # Snow, dust or ash settling by which way the ground faces. Arithmetic on values the material
 # already has, so this is gated by its Amount rather than by a static switch.
 INCLUDE_ACCUMULATION = True
+
+# One layer winning outright along straight runs, instead of blending along the brush's curve.
+INCLUDE_SHAPED_EDGES = False
+SHAPED_EDGE_CONTROLS = [
+    ('Amount', 0.75, '0 is the plain height blend, 1 a hard cut. Between them the cut softens and the '
+                     'layers interlock along it'),
+    ('FacetSize', 150.0, 'Length in cm of the straight runs an edge is made of'),
+    ('FacetAmount', 0.5, 'How far the runs stray from the painted line. 0 follows the brush exactly. '
+                         'The strays are wider where the brush was softer'),
+    ('Softness', 0.0, 'Widens the cut. 0 is one pixel'),
+]
+
+# The layer scattered along the outside of each of BORDERED_LAYERS, or None. Needs shaped edges.
+BORDER_LAYER = None
+BORDERED_LAYERS = set()
+BORDER_CONTROLS = [
+    ('Width', 0.8, "How far the border reaches from the edge, as a share of the paint's falloff or the slope up to the rock"),
+    ('Fill', 0.85, 'How closely the pieces lie at the edge. They thin out from there'),
+]
 
 # The trample mask: what has been walked through, read back out of a render target the trample
 # volume draws into. Three taps, so this one does get a static switch.
@@ -755,8 +775,10 @@ def _attr_outputs(fn, base, over, alpha_node, alpha_out, x):
 
 _CODE_SLOPE_ROCK = """
 float Slope = MobSlopeMask(WorldNormal, SlopeStart, SlopeEnd);
+float Cut = MobShapedEdge(Slope * 2.0f - 1.0f + EdgeNoise, EdgeSoftness, EdgeAmount);
 Slope = saturate(Slope + (MacroNoise - 0.5f) * NoiseAmount);
 float T = MobHeightBlendAlpha(Height, RockHeight, Slope, HeightContrast, HeightAmount);
+T = lerp(T, Cut, Shaped > 0.5f ? saturate(EdgeAmount) : 0.0f);
 OutMask = T;
 return T;
 """
@@ -779,11 +801,22 @@ def build_slope_rock_function():
     rock_amount = fn_input(fn, 'HeightAmount', FIT.FUNCTION_INPUT_SCALAR, -1000, 570, 26, default=0.5)
     noise_amt = fn_input(fn, 'NoiseAmount', FIT.FUNCTION_INPUT_SCALAR, -1000, 600, 25, default=0.15,
                          description='Breaks the slope threshold so it does not read as a contour line')
+    shaped = fn_input(fn, 'Shaped', FIT.FUNCTION_INPUT_SCALAR, -1000, 660, 27, default=0.0,
+                      description='1 cuts the edge along EdgeNoise instead of interlocking it by height')
+    edge_noise = fn_input(fn, 'EdgeNoise', FIT.FUNCTION_INPUT_SCALAR, -1000, 720, 28, default=0.0)
+    edge_soft = fn_input(fn, 'EdgeSoftness', FIT.FUNCTION_INPUT_SCALAR, -1000, 780, 29, default=0.0)
+    edge_amount = fn_input(fn, 'EdgeAmount', FIT.FUNCTION_INPUT_SCALAR, -1000, 840, 30, default=1.0)
 
     node = custom(fn, _CODE_SLOPE_ROCK, CMOT.CMOT_FLOAT1,
                   ['WorldNormal', 'MacroNoise', 'Height', 'RockHeight',
-                   'SlopeStart', 'SlopeEnd', 'HeightContrast', 'HeightAmount', 'NoiseAmount'],
+                   'SlopeStart', 'SlopeEnd', 'HeightContrast', 'HeightAmount', 'NoiseAmount',
+                   'Shaped', 'EdgeNoise', 'EdgeSoftness', 'EdgeAmount'],
                   [('OutMask', CMOT.CMOT_FLOAT1)], -600, 0, 'Slope transition')
+    _include_edge(node)
+    link(shaped, '', node, 'Shaped')
+    link(edge_noise, '', node, 'EdgeNoise')
+    link(edge_soft, '', node, 'EdgeSoftness')
+    link(edge_amount, '', node, 'EdgeAmount')
 
     link(wnormal, '', node, 'WorldNormal')
     link(noise, '', node, 'MacroNoise')
@@ -1746,6 +1779,199 @@ return max(Base, 1.0f - saturate(Painted));
 """
 
 
+_CODE_EDGE_NOISE = """
+OutLayers = Shaped > 0.5f ? MobFacetNoise(WorldPosition.xy, FacetSize) * min(saturate(FacetAmount), 0.95f) : 0.0f;
+return OutLayers.x;
+"""
+
+# The noise leans each layer its own way before they are compared, which is what moves an edge. Every
+# step is continuous, so three layers meet at a point without a seam between them.
+_CODE_SHAPED_WEIGHTS = """
+float W[%(count)d] = { %(inputs)s };
+if (Shaped > 0.5f)
+{
+    static const float2 Lean[%(count)d] = { %(leans)s };
+    float Leaned[%(count)d];
+    float Total = 0.0f;
+    float Top = 0.0f;
+    float Pixel = 0.0f;
+    int First = 0;
+    [unroll] for (int i = 0; i < %(count)d; ++i)
+    {
+        // Eased in from no paint, so noise never brings up a layer that isn't there.
+        Leaned[i] = W[i] + dot(LayerNoise, Lean[i]) * 0.7f * saturate(W[i] * 4.0f);
+        Total += W[i];
+        Pixel = max(Pixel, fwidth(Leaned[i]));
+        if (Leaned[i] > Top)
+        {
+            Top = Leaned[i];
+            First = i;
+        }
+    }
+
+    // Layers within Band of the strongest share the pixel.
+    float Band = max(max(clamp(Pixel, MOB_EPS, 0.25f), Softness), (1.0f - saturate(Amount)) * 0.5f);
+    float HeldTotal = 0.0f;
+    float Held[%(count)d];
+    [unroll] for (int j = 0; j < %(count)d; ++j)
+    {
+        Held[j] = W[j] > 0.0f ? max(Leaned[j] - Top + Band, 0.0f) : 0.0f;
+        HeldTotal += Held[j];
+    }
+    [unroll] for (int k = 0; k < %(count)d; ++k)
+    {
+        W[k] = lerp(W[k] / max(Total, MOB_EPS), Held[k] / max(HeldTotal, MOB_EPS), saturate(Amount));
+    }
+%(border)s}
+%(outputs)s
+return W[0];
+"""
+
+# Reach is 0 at an edge and 1 where its border ends. The border layer's own height is what is cut, so a
+# piece shows whole or not at all.
+_CODE_BORDER = """
+    if (Border > 0.5f)
+    {
+        static const int Bordered[%(count)d] = { %(flags)s };
+        const int BorderIndex = %(index)d;
+        float Reach = 1.0f;
+        float Rock = 0.0f;
+        [unroll] for (int r = 0; r < %(count)d; ++r)
+        {
+            Rock = Bordered[r] ? max(Rock, Leaned[r]) : Rock;
+        }
+
+        const bool OpenGround = !Bordered[First] && First != BorderIndex;
+        if (OpenGround && Rock > 0.01f)
+        {
+            Reach = (Top - Rock) / max(BorderWidth, 0.01f);
+        }
+%(slope)s
+        // The layer's height contrast is for blending, and squeezed heights would never reach the cut.
+        float Piece = saturate(BorderHeight / max(BorderContrast, 0.05f));
+        float Show = MobCutEdge(Piece - lerp(1.0f - BorderFill, 1.0f, saturate(Reach * Reach)), 0.0f);
+        // Whole pieces from halfway up, since a half faded stone reads as a mistake
+        Show *= Reach < 1.0f ? saturate(Amount * 2.0f) : 0.0f;
+        [unroll] for (int b = 0; b < %(count)d; ++b)
+        {
+            W[b] = lerp(W[b], b == BorderIndex ? 1.0f : 0.0f, Show);
+        }
+    }
+"""
+
+# Slope rock is laid over the paint later, so its border has to come from the slope itself.
+_CODE_SLOPE_BORDER = """
+        // In degrees from the angle the rock is cut at, since the ground rises to it within a step or two.
+        float Angle = degrees(acos(clamp(WorldNormal.z, -1.0f, 1.0f)));
+        float CutAngle = max((SlopeStart + SlopeEnd - EdgeNoise * (SlopeEnd - SlopeStart)) * 0.5f, 1.0f);
+        if (Angle < CutAngle && OpenGround)
+        {
+            // How far off that angle is at the rate the ground is steepening. A hill never gets there.
+            float Rise = max(abs(ddx(Angle)) / max(length(ddx(WorldPosition)), MOB_EPS),
+                             abs(ddy(Angle)) / max(length(ddy(WorldPosition)), MOB_EPS));
+            float Away = (CutAngle - Angle) / max(Rise, MOB_EPS);
+            float Steepness = 1.0f - Angle / CutAngle;
+            Reach = min(Reach, max(Steepness, Away / 200.0f) / max(BorderWidth, 0.01f));
+        }
+"""
+
+
+def _include_edge(node):
+    node.set_editor_property('include_file_paths',
+                             INCLUDES + ['/MobMaterials/Public/MobLandscapeEdge.ush'])
+
+
+def shaped_switch(create, name='bShapedEdges'):
+    """1 where the switch is on, else 0. `create` makes a node of a class at x, y in a material or function."""
+    switch = create(unreal.MaterialExpressionStaticSwitchParameter, -1900, -1000)
+    switch.set_editor_property('parameter_name', name)
+    switch.set_editor_property('default_value', True)
+    switch.set_editor_property('group', 'Shaped Edges')
+    for pin, value in (('True', 1.0), ('False', 0.0)):
+        constant = create(unreal.MaterialExpressionConstant, -2100, -1000 + int(60 * value))
+        constant.set_editor_property('r', value)
+        link(constant, '', switch, pin)
+    return switch
+
+
+def shaped_controls(create):
+    """The Shaped Edges scalars by name. Any function that declares them again shares the instance's values."""
+    controls = {}
+    for i, (name, default, desc) in enumerate(SHAPED_EDGE_CONTROLS):
+        e = create(unreal.MaterialExpressionScalarParameter, -2100, -860 + 60 * i)
+        for key, value in (('parameter_name', 'ShapedEdges_' + name), ('default_value', default),
+                           ('group', 'Shaped Edges'), ('sort_priority', i), ('desc', desc)):
+            e.set_editor_property(key, value)
+        controls[name] = e
+    return controls
+
+
+def edge_noise_node(owner, wpos, shaped, controls):
+    """The facet noise every shaped edge on the terrain is pushed by."""
+    node = custom(owner, _CODE_EDGE_NOISE, CMOT.CMOT_FLOAT1,
+                  ['Shaped', 'WorldPosition', 'FacetSize', 'FacetAmount'],
+                  [('OutLayers', CMOT.CMOT_FLOAT2)], -1700, -860, 'Facet noise')
+    _include_edge(node)
+    link(shaped, '', node, 'Shaped')
+    link(wpos, '', node, 'WorldPosition')
+    link(controls['FacetSize'], '', node, 'FacetSize')
+    link(controls['FacetAmount'], '', node, 'FacetAmount')
+    return node
+
+
+def _rock_layer():
+    """The layer slope rock uses: the one named Rock, else the last."""
+    return next((layer for layer, _s, _p in LAYERS if layer.lower() == 'rock'), LAYERS[-1][0])
+
+
+def _shape_weights(mat, weights, shaped, noise, controls, blocks, wnormal, wpos):
+    """Cuts the paint weights, (node, output) in layer order, so one layer holds each pixel."""
+    names = [layer for layer, _s, _p in LAYERS]
+    border = ''
+    extra = {}
+    if BORDER_LAYER and BORDERED_LAYERS:
+        def create(cls, ex, ey):
+            return _expr(mat, cls, ex, ey)
+        on_slopes = _rock_layer() in BORDERED_LAYERS
+        border = _CODE_BORDER % {
+            'count': len(names), 'index': names.index(BORDER_LAYER),
+            'flags': ', '.join('1' if n in BORDERED_LAYERS else '0' for n in names),
+            'slope': _CODE_SLOPE_BORDER if on_slopes else ''}
+        extra['Border'] = (shaped_switch(create, 'bEdgeBorder'), '')
+        extra['BorderHeight'] = (blocks[BORDER_LAYER][0], 'Height')
+        contrast = next(c for c in _LAYER_CONTROLS if c[0] == 'HeightContrast')
+        extra['BorderContrast'] = (_param_scalar(mat, BORDER_LAYER + '_HeightContrast', contrast[2], BORDER_LAYER,
+                                                 -1700, -1260, contrast[3]), '')
+        for i, (name, default, desc) in enumerate(BORDER_CONTROLS):
+            extra['Border' + name] = (_param_scalar(mat, 'EdgeBorder_' + name, default, 'Shaped Edges',
+                                                    -1700, -1200 + 60 * i, 10 + i, desc=desc), '')
+        if on_slopes:
+            extra['WorldNormal'] = (wnormal, '')
+            extra['WorldPosition'] = (wpos, '')
+            for name, default in (('SlopeStart', 32.0), ('SlopeEnd', 55.0)):
+                extra[name] = (_param_scalar(mat, 'SlopeRock_' + name, default, 'Slope Rock', -1700, -1300), '')
+
+    # Spread round the circle by the golden angle, so any two layers lean different ways
+    leans = ', '.join('float2(%.4ff, %.4ff)' % (math.cos(2.39996 * i), math.sin(2.39996 * i))
+                      for i in range(len(names)))
+    code = _CODE_SHAPED_WEIGHTS % {
+        'count': len(names), 'inputs': ', '.join(names), 'border': border, 'leans': leans,
+        'outputs': '\n'.join('Out%s = W[%d];' % (n, i) for i, n in enumerate(names) if i)}
+    node = custom(mat, code, CMOT.CMOT_FLOAT1, names + ['Shaped', 'EdgeNoise', 'LayerNoise', 'Softness', 'Amount'] + list(extra),
+                  [('Out' + n, CMOT.CMOT_FLOAT1) for n in names[1:]], -1500, -900, 'Shaped layer weights')
+    _include_edge(node)
+    for name, (src, out) in zip(names, weights):
+        link(src, out, node, name)
+    link(shaped, '', node, 'Shaped')
+    link(noise, '', node, 'EdgeNoise')
+    link(noise, 'OutLayers', node, 'LayerNoise')
+    link(controls['Softness'], '', node, 'Softness')
+    link(controls['Amount'], '', node, 'Amount')
+    for name, (src, out) in extra.items():
+        link(src, out, node, name)
+    return [(node, 'Out' + n if i else '') for i, n in enumerate(names)]
+
+
 _CODE_DEBUG = """
 // Terrain has no transmission: the blue channel of a landscape layer is cavity, not a thickness.
 return MobDebugView((int)Mode, Weights, Cavity, Normal, Wetness, Height, VertexColour,
@@ -1995,23 +2221,41 @@ def build_master_material():
     link(first_weight, 'Weight', base_weight, 'Base')
     for layer in other_pins:
         link(blocks[layer][1], 'Weight', base_weight, layer)
-    acc_weight = (base_weight, '')
+    layer_weights = [(base_weight, '')] + [(blocks[layer][1], 'Weight') for layer in other_pins]
 
     # Both blend controls are shared by every transition, so the whole terrain reads the same.
     blend_contrast = _param_scalar(mat, 'BlendHeightContrast', 0.5, 'Blending', -1600, -600)
     blend_amount = _param_scalar(mat, 'BlendHeightAmount', 0.35, 'Blending', -1600, -540)
 
+    shaped = edge_noise = edge_controls = None
+    if INCLUDE_SHAPED_EDGES and len(LAYERS) > 1:
+        def create(cls, ex, ey):
+            return _expr(mat, cls, ex, ey)
+        shaped = shaped_switch(create)
+        edge_controls = shaped_controls(create)
+        edge_noise = edge_noise_node(mat, wpos, shaped, edge_controls)
+        layer_weights = _shape_weights(mat, layer_weights, shaped, edge_noise, edge_controls,
+                                       blocks, wnormal, wpos)
+        # At a full cut, height would let a tall layer show through where its weight is zero.
+        interlock = _expr(mat, unreal.MaterialExpressionLinearInterpolate, -1600, -480)
+        link(blend_amount, '', interlock, 'A')
+        link(_constant(mat, 0.0, -1700, -480), '', interlock, 'B')
+        link(edge_controls['Amount'], '', interlock, 'Alpha')
+        blend_amount = _static_switch(mat, 'bShapedEdges', 'Shaped Edges', interlock, '',
+                                      blend_amount, '', -1500, -540)
+    acc_weight = layer_weights[0]
+
     bx = -1400
     by = -400
-    for layer, _st, _pm in LAYERS[1:]:
-        call, weight = blocks[layer]
+    for index, (layer, _st, _pm) in enumerate(LAYERS[1:], 1):
+        call, _ = blocks[layer]
         pair = _fn_call(mat, FN_ROOT + '/MF_MobHeightBlendPair', bx, by)
         for pin in _ATTR_PINS:
             src, out = acc[pin]
             link(src, out, pair, pin + 'A')
             link(call, pin, pair, pin + 'B')
         link(acc_weight[0], acc_weight[1], pair, 'WeightA')
-        link(weight, 'Weight', pair, 'WeightB')
+        link(layer_weights[index][0], layer_weights[index][1], pair, 'WeightB')
         link(blend_contrast, '', pair, 'Contrast')
         link(blend_amount, '', pair, 'HeightAmount')
         acc = {p: (pair, p) for p in _ATTR_PINS}
@@ -2031,7 +2275,7 @@ def build_master_material():
     # Slope rock takes over from whatever is painted past an angle, so it needs a layer to take
     # over with. A layer named Rock is the intent; the last one is the fallback, because the
     # alternative is a recipe that cannot be generated at all.
-    rock_layer = next((layer for layer, _s, _p in LAYERS if layer.lower() == 'rock'), LAYERS[-1][0])
+    rock_layer = _rock_layer()
     if rock_layer != 'Rock':
         _log('no layer named Rock - slope rock will use %s' % rock_layer)
     rock_call, _ = blocks[rock_layer]
@@ -2046,6 +2290,11 @@ def build_master_material():
                           ('HeightContrast', 0.5), ('HeightAmount', 0.5), ('NoiseAmount', 0.15)):
         link(_param_scalar(mat, 'SlopeRock_' + name, default, 'Slope Rock', -900, -400 + 50 * len(name)),
              '', slope, name)
+    if shaped is not None:
+        link(shaped, '', slope, 'Shaped')
+        link(edge_noise, '', slope, 'EdgeNoise')
+        link(edge_controls['Softness'], '', slope, 'EdgeSoftness')
+        link(edge_controls['Amount'], '', slope, 'EdgeAmount')
     acc = {p: (slope, p) for p in _ATTR_PINS}
 
     # --- moss -------------------------------------------------------------
