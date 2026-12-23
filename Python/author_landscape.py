@@ -1577,15 +1577,18 @@ def build_rvt_assets(tile_count=4, tile_size=2, tile_border=2):
 
     Both values are exponents: 4 and 2 mean 16 tiles of 256 pixels, so 4096 texels across the
     volume. Against L_Hub_Hermitage's 8000 unit landscape that is a shade under 2 cm per texel.
-    Raise tile_count by one per doubling of landscape size to hold that density.
+    Raise tile_count by one per doubling of landscape size to hold that density. It is only set on a new
+    asset, so a count chosen for a landscape survives generating.
     """
     MT = unreal.RuntimeVirtualTextureMaterialType
 
     # Named from the paths, which a recipe rewrites: two landscape recipes sharing one pair of
     # runtime virtual textures would have each write over the other's terrain.
+    new = not EAL.does_asset_exist(RVT_TERRAIN)
     terrain = _get_or_create_rvt(RVT_TERRAIN)
     terrain.set_editor_property('material_type', MT.BASE_COLOR_NORMAL_ROUGHNESS)
-    terrain.set_editor_property('tile_count', tile_count)
+    if new:
+        terrain.set_editor_property('tile_count', tile_count)
     terrain.set_editor_property('tile_size', tile_size)
     terrain.set_editor_property('tile_border_size', tile_border)
     terrain.set_editor_property('compress_textures', True)
@@ -1593,7 +1596,8 @@ def build_rvt_assets(tile_count=4, tile_size=2, tile_border=2):
 
     height = _get_or_create_rvt(RVT_HEIGHT)
     height.set_editor_property('material_type', MT.WORLD_HEIGHT)
-    height.set_editor_property('tile_count', max(tile_count - 2, 0))
+    if new:
+        height.set_editor_property('tile_count', max(tile_count - 2, 0))
     height.set_editor_property('tile_size', tile_size)
     height.set_editor_property('tile_border_size', tile_border)
     save(height)
@@ -2015,6 +2019,32 @@ return max(Col, 0.0f);
 
 
 
+def _read_cached_ground(mat, terrain_rvt, ground, slope_mask, wnormal):
+    """The blended ground read back from its runtime virtual texture where bUseRVT is on, so no layer is sampled.
+
+    The texture has no room for cavity or height, so weather and footprints see an even surface there: they still
+    come and go, without puddles gathering in the gaps between stones. The slope rock mask comes from the angle
+    alone, since its own node samples the rock layer.
+    """
+    sample = _expr(mat, unreal.MaterialExpressionRuntimeVirtualTextureSample, -150, -900)
+    sample.set_editor_property('virtual_texture', terrain_rvt)
+    sample.set_editor_property('material_type', unreal.RuntimeVirtualTextureMaterialType.BASE_COLOR_NORMAL_ROUGHNESS)
+    even = _constant(mat, 0.5, -150, -500)
+
+    read = {}
+    for i, pin in enumerate(_ATTR_PINS):
+        cached = (even, '') if pin in ('Cavity', 'Height') else (sample, pin)
+        read[pin] = (_static_switch(mat, 'bUseRVT', 'Global', cached[0], cached[1], ground[pin][0], ground[pin][1],
+                                    0, -900 + 100 * i), '')
+
+    angle = custom(mat, 'return MobSlopeMask(WorldNormal, SlopeStart, SlopeEnd);', CMOT.CMOT_FLOAT1,
+                   ['WorldNormal', 'SlopeStart', 'SlopeEnd'], [], -150, -300, 'Slope rock by angle')
+    link(wnormal, '', angle, 'WorldNormal')
+    for name, default in (('SlopeStart', 32.0), ('SlopeEnd', 55.0)):
+        link(_param_scalar(mat, 'SlopeRock_' + name, default, 'Slope Rock', -300, -300), '', angle, name)
+    return read, (_static_switch(mat, 'bUseRVT', 'Global', angle, '', slope_mask[0], slope_mask[1], 0, -300), '')
+
+
 def _landscape_debug(mat, blocks, acc, colour_src, normal_src, wet, trample, accumulation):
     """Routes a debug view over the finished terrain.
 
@@ -2072,14 +2102,14 @@ def _landscape_debug(mat, blocks, acc, colour_src, normal_src, wet, trample, acc
     sw_c.set_editor_property('group', 'Debug')
     sw_c.set_editor_property('desc', DEBUG_SWITCH_DESC)
     link(dbg, '', sw_c, 'True')
-    link(colour_src, '', sw_c, 'False')
+    link(colour_src[0], colour_src[1], sw_c, 'False')
 
     sw_n = _expr(mat, unreal.MaterialExpressionStaticSwitchParameter, 1900, 1450)
     sw_n.set_editor_property('parameter_name', 'bDebug')
     sw_n.set_editor_property('group', 'Debug')
     sw_n.set_editor_property('desc', DEBUG_SWITCH_DESC)
     link(flat, '', sw_n, 'True')
-    link(normal_src, '', sw_n, 'False')
+    link(normal_src[0], normal_src[1], sw_n, 'False')
 
     return sw_c, sw_n
 
@@ -2324,6 +2354,13 @@ def build_master_material():
     sig = mob_hooks.apply(mat, mob_hooks.INSTANCE, sig, -150, -1800)
     acc = {pin: sig[pin] for pin in _ATTR_PINS}
 
+    # --- cached ground ----------------------------------------------------
+    ground = dict(acc)
+    slope_mask = (slope, 'Mask')
+    if BUILD_PROJECT_OUTPUTS:
+        terrain_rvt, _height_rvt = build_rvt_assets()
+        acc, slope_mask = _read_cached_ground(mat, terrain_rvt, ground, slope_mask, wnormal)
+
     # --- wetness ----------------------------------------------------------
     wet = _fn_call(mat, FN_ROOT + '/MF_MobTerrainWetness', 0, -400)
     for pin in _ATTR_PINS:
@@ -2508,7 +2545,7 @@ def build_master_material():
                               650, -200, 'Trample per layer')
             for pin, src, out in weight_pins:
                 link(src, out, response, pin)
-            link(slope, 'Mask', response, 'SlopeMask')
+            link(slope_mask[0], slope_mask[1], response, 'SlopeMask')
             if accum is not None:
                 link(accum, 'Mask', response, 'Cover')
             else:
@@ -2550,7 +2587,12 @@ def build_master_material():
                    400, -400, 'Global grade')
     for pin in ('BaseColor', 'Normal', 'Roughness'):
         link(surface[pin][0], surface[pin][1], grade, pin)
-    link(sig['Cavity'][0], sig['Cavity'][1], grade, 'Cavity')
+    grade_cavity = sig['Cavity']
+    if BUILD_PROJECT_OUTPUTS:
+        # The cached ground was darkened by its cavity as it was written
+        grade_cavity = (_static_switch(mat, 'bUseRVT', 'Global', _constant(mat, 1.0, 100, -650), '',
+                                       sig['Cavity'][0], sig['Cavity'][1], 250, -650), '')
+    link(grade_cavity[0], grade_cavity[1], grade, 'Cavity')
     link(specular, '', grade, 'Specular')
     link(fade, '', grade, 'DistanceFade')
     gy = -400
@@ -2602,41 +2644,27 @@ def build_master_material():
              % (MASTER_NAME, MEL.get_num_material_expressions(mat), len(errors)))
         return mat, errors
 
-    terrain_rvt, height_rvt = build_rvt_assets()
-
+    # Pages are drawn once and kept, so they hold the ground alone: weather and footprints go on after it is read back.
     rvt_out = _expr(mat, unreal.MaterialExpressionRuntimeVirtualTextureOutput, 1400, 200)
-    for pin in ('BaseColor', 'Normal', 'Roughness', 'Specular'):
-        link(sig[pin][0], sig[pin][1], rvt_out, pin)
+    for pin in ('Normal', 'Roughness'):
+        link(ground[pin][0], ground[pin][1], rvt_out, pin)
+    shaded = custom(mat, 'return MobApplyCavity(BaseColor, Cavity, Amount);', CMOT.CMOT_FLOAT3,
+                    ['BaseColor', 'Cavity', 'Amount'], [], 1100, 200, 'Cavity into the cached ground')
+    link(ground['BaseColor'][0], ground['BaseColor'][1], shaded, 'BaseColor')
+    link(ground['Cavity'][0], ground['Cavity'][1], shaded, 'Cavity')
+    link(_param_scalar(mat, 'CavityColorAmount', 0.5, 'Global', 950, 300), '', shaded, 'Amount')
+    written = _static_switch(mat, 'bUseRVT', 'Global', shaded, '', ground['BaseColor'][0], ground['BaseColor'][1],
+                             1250, 100)
+    link(written, '', rvt_out, 'BaseColor')
     link(worldz, '', rvt_out, 'WorldHeight')
 
-    rvt_sample = _expr(mat, unreal.MaterialExpressionRuntimeVirtualTextureSample, 900, -900)
-    rvt_sample.set_editor_property('virtual_texture', terrain_rvt)
-    rvt_sample.set_editor_property('material_type', unreal.RuntimeVirtualTextureMaterialType.BASE_COLOR_NORMAL_ROUGHNESS)
-
-    use_rvt = _param_static_bool(mat, 'bUseRVT', True, 'Global', 900, -1100)
-
-    def rvt_switch(rvt_out_name, blend_src, blend_out, x_pos, y_pos):
-        sw = _expr(mat, unreal.MaterialExpressionStaticSwitchParameter, x_pos, y_pos)
-        sw.set_editor_property('parameter_name', 'bUseRVT')
-        sw.set_editor_property('default_value', True)
-        sw.set_editor_property('group', 'Global')
-        link(rvt_sample, rvt_out_name, sw, 'True')
-        link(blend_src, blend_out, sw, 'False')
-        return sw
-
-    sw_color = rvt_switch('BaseColor', sig['BaseColor'][0], sig['BaseColor'][1], 1200, -700)
-    sw_normal = rvt_switch('Normal', sig['Normal'][0], sig['Normal'][1], 1200, -550)
-    sw_rough = rvt_switch('Roughness', sig['Roughness'][0], sig['Roughness'][1], 1200, -400)
-
     if INCLUDE_DEBUG:
-        sw_color, sw_normal = _landscape_debug(
-            mat, blocks, acc, sw_color, sw_normal, wet,
+        colour, normal = _landscape_debug(
+            mat, blocks, acc, sig['BaseColor'], sig['Normal'], wet,
             (trample_mask, '') if trample_mask is not None else None,
             (accum, 'Mask') if accum is not None else None)
+        sig['BaseColor'], sig['Normal'] = (colour, ''), (normal, '')
 
-    sig['BaseColor'] = (sw_color, '')
-    sig['Normal'] = (sw_normal, '')
-    sig['Roughness'] = (sw_rough, '')
     _connect_landscape_outputs(mat, mob_hooks.apply(mat, mob_hooks.OUTPUT, sig, 1800, -1800))
 
     # --- physical material output ----------------------------------------
@@ -3015,6 +3043,13 @@ def build_material_instances():
         MEL.set_material_instance_static_switch_parameter_value(switch, layer + '_DualScale', False)
     save(switch)
 
+    if BUILD_PROJECT_OUTPUTS:
+        # For platforms the project lists in Mob Landscape's settings. A child of the lighter variant, since its
+        # layers are still drawn whenever a page is.
+        cached = _get_or_create_instance('MI_' + MASTER_NAME + '_Cached', switch)
+        MEL.set_material_instance_static_switch_parameter_value(cached, 'bUseRVT', True)
+        save(cached)
+
     _log('built material instances')
     return base, switch
 
@@ -3069,6 +3104,9 @@ def wire_landscape_rvt(expand=0.0):
         proxy.set_editor_property('virtual_texture_render_pass_type',
                                   unreal.RuntimeVirtualTextureMainPassType.EXCLUSIVE
                                   if False else unreal.RuntimeVirtualTextureMainPassType.ALWAYS)
+        # One quad a section instead of its full mesh, for every tile. Only right where the two line up.
+        proxy.set_editor_property('virtual_texture_render_with_quad',
+                                  abs(proxy.get_actor_rotation().yaw) < 0.01)
 
     # Union the landscape and every proxy, since a World Partition landscape carries its
     # geometry on the proxies rather than the parent actor.

@@ -277,7 +277,7 @@ FBox AMobTrampleVolume::MarkBounds(const FMobTrampleStamp& Mark, double HalfHeig
 
 void AMobTrampleVolume::InvalidateVirtualTextures(const FBox& WorldBounds, bool bAllWorlds)
 {
-	if (!WorldBounds.IsValid)
+	if (!bPrintsInVirtualTexture || !WorldBounds.IsValid)
 	{
 		return;
 	}

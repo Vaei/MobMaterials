@@ -296,6 +296,25 @@ Contrast only widens the band the interlock happens over; it never softens the i
 
 <div data-shot="landscape.rvt"></div>
 
+<p>The pages hold the dry ground. Wetness, snow and footprints are added after the page is read, so they still update while you play. Puddles spread evenly where <code>bUseRVT</code> is on, because the texture has no channel for the gaps between stones.</p>
+
+<h3>A lighter landscape on slow devices</h3>
+
+<p>You can keep the full landscape on PC and cook the cached one for a slower platform.</p>
+
+<ol>
+<li>Generate the recipe with <b>Build Project Outputs</b> on. This makes <code>MI_&lt;AssetName&gt;_Cached</code>.</li>
+<li>Open your level and run <b>Wire Landscape Runtime Virtual Textures</b>, then save it.</li>
+<li>Go to <b>Project Settings &rarr; Plugins &rarr; Mob Landscape</b> and pick the platform. Add an entry to <b>Landscapes</b>, with your landscape's material in <b>Material</b> and the cached one in <b>Replacement</b>.</li>
+<li>Turn on <code>r.VirtualTextures</code> for that platform, and <code>r.Mobile.VirtualTextures</code> if it uses the mobile renderer. Then cook it.</li>
+</ol>
+
+<p>The cook log says <code>is cooked with MI_&lt;AssetName&gt;_Cached</code> for each level it changed. If the line is missing, check that <b>Material</b> is the one set on the landscape and that you cooked one platform at a time.</p>
+
+<p>If the ground looks blurry, raise <b>Size of the virtual texture in tiles</b> on the runtime virtual texture. Each step doubles the detail, and generating the recipe again doesn't reset it.</p>
+
+<p>If frames run long while the camera moves over new ground, set <code>r.VT.MaxUploadsPerFrame</code> to 1 for that platform. Then run <b>Wire Landscape Runtime Virtual Textures</b> again and save the level. It turns on <b>Virtual Texture Render With Quad</b> on a landscape that isn't rotated, which makes each page quicker to draw.</p>
+
 <h3>Blending meshes into the terrain</h3>
 
 <p>The height RVT is what lets a mesh disappear into the ground it is standing in. <code>MF_MobRVTBlend</code> reads both textures and fades a mesh's base colour, normal and roughness into the terrain's own over the last few centimetres before its base, so a rock meets the ground instead of cutting a silhouette into it.</p>

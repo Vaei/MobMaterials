@@ -24,6 +24,8 @@ public:
 	static class UMobMaterialRecipe* GetLandscapeRecipe();
 
 private:
+	TSharedPtr<class FMobLandscapeCook> LandscapeCook;
+
 	void RegisterMenus();
 	TSharedRef<SWidget> BuildMenu();
 

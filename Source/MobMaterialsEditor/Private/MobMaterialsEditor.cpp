@@ -4,6 +4,7 @@
 
 #include "MobChannelRemapWindow.h"
 #include "MobFoliagePivots.h"
+#include "MobLandscapeCook.h"
 #include "MobLevelTools.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
@@ -43,6 +44,9 @@ void FMobMaterialsEditorModule::StartupModule()
 {
 	FMobMaterialsEditorStyle::Register();
 
+	LandscapeCook = MakeShared<FMobLandscapeCook>();
+	LandscapeCook->Start();
+
 	FPropertyEditorModule& PropertyEditor =
 		FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
 	PropertyEditor.RegisterCustomClassLayout(AMobTrampleVolume::StaticClass()->GetFName(),
@@ -57,6 +61,8 @@ void FMobMaterialsEditorModule::StartupModule()
 
 void FMobMaterialsEditorModule::ShutdownModule()
 {
+	LandscapeCook->Stop();
+
 	if (FPropertyEditorModule* PropertyEditor =
 		FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
 	{

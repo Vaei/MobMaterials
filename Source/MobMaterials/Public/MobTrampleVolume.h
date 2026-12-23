@@ -155,13 +155,22 @@ public:
 	bool bSkipUnchangedRedraws = true;
 
 	/**
+	 * Redraws the terrain's runtime virtual texture where prints change.
+	 *
+	 * Only for a ground material that writes its prints into the pages. The generated landscapes
+	 * add them after a page is read, so there it would redraw the same page for nothing.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample|Advanced", AdvancedDisplay)
+	bool bPrintsInVirtualTexture = false;
+
+	/**
 	 * Throws away only the terrain pages over the prints that changed, rather than every page over
 	 * the volume.
 	 *
 	 * Turn this off if a print ever shows up outside the area it covers, which would mean something
 	 * downstream reads the target further out than the print is wide.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample|Advanced", AdvancedDisplay)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Trample|Advanced", AdvancedDisplay, meta=(EditCondition="bPrintsInVirtualTexture"))
 	bool bInvalidateChangedAreaOnly = true;
 
 	/** Whether a world position is over this volume. Z is ignored: the mask is projected down. */

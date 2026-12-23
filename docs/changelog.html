@@ -25,6 +25,10 @@
 <li>Landscapes get wet from <code>Wetness</code> and <code>PuddleAmount</code> in <code>MPC_MobWeather</code>, like the surface master.</li>
 <li>Landscape masters need regenerating for both.</li>
 <li>Landscape layers can meet at firmer, angular edges. Turn on <b>Landscape Shaped Edges</b> on the recipe and regenerate.</li>
+<li>A landscape writes its dry ground to its runtime virtual texture, so grass that reads it has no puddles or footprints in it. With <code>bUseRVT</code> on, wetness, snow and footprints still update while you play. Regenerate landscape masters.</li>
+<li>Footprints no longer redraw the runtime virtual texture. If your own ground material writes prints into it, turn on <b>Prints In Virtual Texture</b> on the trample volume.</li>
+<li><b>Wire Landscape Runtime Virtual Textures</b> turns on <b>Virtual Texture Render With Quad</b> on a landscape that isn't rotated. Its pages are quicker to draw.</li>
+<li>You can cook a lighter landscape for slow devices in <b>Project Settings &rarr; Plugins &rarr; Mob Landscape</b>. See <a href="landscape.html">Landscape</a>.</li>
 <li>With shaped edges on, a layer such as gravel can be scattered along the edges of another with <b>Edge Border Layer</b>.</li>
 </ul>
 
