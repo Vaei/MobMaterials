@@ -206,7 +206,7 @@ It is off by default for a reason. A pack repacked from an ORM has metallic <b>z
 
 <p><code>TransmissionAmount</code> is the one knob over the whole plant; <code>Layer0_TransmissionScale</code> and friends do it per layer, for bark against leaf.</p>
 
-<p>For wind, <code>bWind</code>, then two scales of the same motion: <code>WindStrength</code> / <code>WindSpeed</code> is the trunk sway carrying the whole plant, and <code>WindFlutterStrength</code> / <code>WindFlutterSpeed</code> is the leaf flutter across the sway direction so the leaves do not all travel along one line. Movement is weighted by height above the object origin, so the base stays planted with no skeleton and no painted weight. Phase comes from world position, so two plants side by side never move together.</p>
+<p>For wind, turn on <code>bWind</code>. <code>WindStrength</code> is how far the plant bends and <code>WindFlutterStrength</code> is how far its leaves flutter. The direction and strength of the wind come from <code>Wind</code> in <code>MPC_MobWeather</code>, so they are the same for all your plants. See <a href="foliage.html">Foliage</a> for the other settings.</p>
 
 <p>Vertex colour red scales wind where painted; unpainted is white, which is already the tips-move-most case.</p>
 

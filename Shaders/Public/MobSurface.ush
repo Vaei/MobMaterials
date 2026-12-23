@@ -340,100 +340,165 @@ float3 MobMacroVariation(float3 Color, float Noise, float3 TintA, float3 TintB, 
 // Wind
 // ---------------------------------------------------------------------------
 
-/**
- * World position offset for foliage, as two scales of the same motion.
- *
- * The trunk sway carries the whole plant and is slow. The leaf flutter is fast, small, and
- * weighted by how far a vertex is from where the plant is anchored - so the base stays put and the
- * tips move, without needing a skeleton or a painted weight. Vertex colour red drives that weight
- * when it has been painted; unpainted it is white, which is the tips-move-most case anyway.
- *
- * Phase comes from world position, so two plants side by side never move together.
- */
-float3 MobWind(float3 WorldPos, float3 ObjectPos, float3 Direction, float Time,
-	float Strength, float Speed, float FlutterStrength, float FlutterSpeed, float Weight)
+/** Smooth 0..1 noise over a plane, one feature per unit. */
+float MobValueNoise(float2 P)
 {
-	const float3 FromBase = WorldPos - ObjectPos;
-	const float Phase = dot(ObjectPos, float3(0.017f, 0.023f, 0.0f));
-
-	// Height above the anchor, in metres, so a taller plant sways further at the top.
-	const float Reach = saturate(FromBase.z * 0.01f) * saturate(Weight);
-
-	const float3 Dir = normalize(Direction + float3(0.0f, 0.0f, MOB_EPS));
-	const float Sway = sin(Time * Speed + Phase) * Strength * Reach;
-
-	// Cross-axis flutter, so leaves do not all travel along one line.
-	const float3 Side = normalize(cross(Dir, float3(0.0f, 0.0f, 1.0f)) + float3(MOB_EPS, 0.0f, 0.0f));
-	const float Flutter = sin(Time * FlutterSpeed + Phase * 7.3f + FromBase.x + FromBase.y)
-		* FlutterStrength * Reach;
-
-	return Dir * Sway + Side * Flutter;
+	const float2 Cell = floor(P);
+	float2 F = P - Cell;
+	F = F * F * (3.0f - 2.0f * F);
+	const float A = MobHash13(float3(Cell, 7.0f));
+	const float B = MobHash13(float3(Cell + float2(1.0f, 0.0f), 7.0f));
+	const float C = MobHash13(float3(Cell + float2(0.0f, 1.0f), 7.0f));
+	const float D = MobHash13(float3(Cell + float2(1.0f, 1.0f), 7.0f));
+	return lerp(lerp(A, B, F.x), lerp(C, D, F.x), F.y);
 }
 
 /**
- * World position offset for one thing pushing through the plant.
+ * How hard a gust is blowing at a place, 0 in a lull to 1. Travel is how far the gusts have moved
+ * downwind, in cm. Fronts are GustSize deep and twice as wide, with smaller ones running through them.
+ */
+float MobGust(float2 Place, float2 Dir, float Travel, float GustSize)
+{
+	const float Scale = 1.0f / max(GustSize, 1.0f);
+	const float2 P = float2(dot(Place, Dir) - Travel, dot(Place, float2(-Dir.y, Dir.x)) * 0.5f) * Scale;
+	const float Noise = MobValueNoise(P) * 0.7f + MobValueNoise(P * 2.7f + 19.0f) * 0.3f;
+	return smoothstep(0.25f, 0.75f, Noise);
+}
+
+/**
+ * World position offset for foliage. A steady lean downwind, gusts that travel across the world,
+ * and a sway and a flutter that grow with both, so still air is still.
  *
- * The plant is tipped away from the disturber by rotating it about its own pivot. Not translated:
- * a translation slides the vertices past each other, which softens the silhouette and reads as the
- * material sliding over the mesh rather than as a plant being pushed. A rotation keeps every blade
- * and every leaf card rigid, and rigid is what makes it read as something being shoved aside.
+ * Wind is one vector for the scene: the direction times the strength in xy (length 1 is an ordinary
+ * breeze), how far the gusts have travelled in z, and in w how fast they travel when nothing
+ * advances z. Travel is accumulated by whoever writes it, because time multiplied by a changing
+ * speed makes the gusts jump.
+ *
+ * Weight is how far a point may sway, 0 at the root. Height is where an unpainted plant sways in
+ * full, in cm. Vary is a random per leaf, which keeps leaves from fluttering together.
+ */
+float3 MobWind(float3 WorldPos, float3 Pivot, float4 Wind, float Time, float Strength, float Speed,
+	float FlutterStrength, float FlutterSpeed, float GustSize, float Height, float Weight, float Vary)
+{
+	const float Blow = length(Wind.xy);
+	const float2 Dir = Wind.xy / max(Blow, MOB_EPS);
+	const float Up = max(WorldPos.z - Pivot.z, 0.0f);
+	const float Reach = saturate(Up / max(Height, 1.0f)) * saturate(Weight);
+
+	const float Gust = MobGust(WorldPos.xy, Dir, Wind.z + Wind.w * Time, GustSize);
+	const float Force = Blow * (0.3f + Gust);
+
+	const float Phase = dot(Pivot, float3(0.017f, 0.023f, 0.0f));
+	const float Sway = 1.0f + 0.25f * sin(Time * Speed + Phase);
+
+	// Eased into a limit, so a storm bends a plant over without stretching it
+	const float Limit = max(Up * 0.6f, MOB_EPS);
+	const float Bend = Limit * tanh(Force * Sway * Strength * Reach / Limit);
+
+	// Two rates that never line up, so the loop doesn't show
+	const float Beat = Phase * 7.3f + Vary * 6.2832f;
+	const float Flutter = (sin(Time * FlutterSpeed + Beat) + 0.5f * sin(Time * FlutterSpeed * 1.73f + Beat * 2.1f))
+		* FlutterStrength * Reach * min(Force, 2.0f);
+
+	// A bent stem is no longer, so its tip comes down
+	const float Drop = Bend * Bend / max(Up * 2.0f, 1.0f);
+	return float3(Dir * Bend + float2(-Dir.y, Dir.x) * Flutter, -Drop);
+}
+
+/**
+ * Which way one disturber tips a plant, and how much of the full bend it asks for (length 0 to 1).
  *
  * Pivot has to be the plant's own pivot, and per instance. A bounds centre is not it: brushing a
  * canopy happens below the middle of a tree's bounds, which is exactly where a weight taken from
  * that centre is zero.
  *
- * The angle is measured from the pivot rather than per vertex, because every vertex has to swing by
- * the same amount or the mesh shears instead of leaning.
- *
  * Sphere is where the disturber is and how far it reaches. Push is its direction and how hard, 0 to
- * 1, with the seconds since it stopped mattering in w. Two angles come out of that: a steady Bend
- * away from it, and a Wobble ringing on top. The ring runs on Time rather than on the age, so it
- * never jumps phase when a body stops or leaves - only its envelope moves, and Damping is what
- * decides whether the plant is a stiff shrub or a loose sapling.
+ * 1, with the seconds since it stopped mattering in w. Tail is where its wake ends: a plant beside
+ * the wake keeps its lean and gives it up along the wake's length, instead of standing up the
+ * moment the disturber is past.
+ */
+float2 MobRustleLean(float3 Pivot, float4 Sphere, float4 Push, float4 Tail, float Damping)
+{
+	// Measured flat. How far up a plant somebody is standing has nothing to do with how far the
+	// plant leans, and taking Z would let a bird overhead flatten a hedge.
+	const float2 Wake = Tail.xy - Sphere.xy;
+	const float Along = saturate(dot(Pivot.xy - Sphere.xy, Wake) / max(dot(Wake, Wake), MOB_EPS));
+	const float2 Offset = Pivot.xy - (Sphere.xy + Wake * Along);
+
+	const float Reach = max(Sphere.w, MOB_EPS);
+	const float Dist = length(Offset);
+	const float Near = saturate(Dist / Reach);
+
+	// By the wake's length as well, so a wake that has closed up has no end to fade towards.
+	const float Held = 1.0f - Along * saturate(length(Wake) / Reach);
+	const float Amount = smoothstep(1.0f, 0.0f, Near) * smoothstep(0.0f, 1.0f, Held)
+		* exp(-max(Push.w, 0.0f) * max(Damping, 0.0f));
+
+	// Outwards at the sides and along the heading in the middle. Outwards alone flips the plant right
+	// over as the disturber crosses its pivot.
+	const float2 Away = Offset / max(Dist, MOB_EPS) * saturate(length(Push.xyz));
+	return lerp(Push.xy, Away, smoothstep(0.0f, 0.5f, Near)) * Amount;
+}
+
+/**
+ * Tips a plant about its pivot by the leans of every disturber added together.
+ *
+ * Added before the plant is turned, and held to one full Bend, so a crowd in one bush bends it no
+ * further than one body does. The angle is measured from the pivot rather than per vertex, because
+ * every vertex has to swing by the same amount or the mesh shears instead of leaning.
+ *
+ * The ring runs on Time rather than on the age, so it never jumps phase when a body stops or leaves.
  *
  * Weight is vertex colour red. Unpainted it is white, and the whole plant swings rigidly about its
  * base, which for a grass clump is already the right answer.
  */
-float3 MobRustle(float3 WorldPos, float3 Pivot, float4 Sphere, float4 Push, float Weight,
-	float Time, float Bend, float Wobble, float Frequency, float Damping, float MaskFalloff)
+float3 MobRustle(float3 WorldPos, float3 Pivot, float2 Lean, float Weight, float Time,
+	float Bend, float Wobble, float Frequency, float MaskFalloff)
 {
-	// Measured flat. How far up a plant somebody is standing has nothing to do with how far the
-	// plant leans, and taking Z would let a bird overhead flatten a hedge.
-	float3 Offset = Pivot - Sphere.xyz;
-	Offset.z = 0.0f;
-
-	const float Dist = length(Offset);
-	const float Reach = max(Sphere.w, MOB_EPS);
-
-	// Squared so the edge of the sphere is a taper rather than a line across the grass.
-	float Falloff = saturate(1.0f - Dist / Reach);
-	Falloff *= Falloff;
-
+	const float Length = length(Lean);
 	const float Mask = pow(saturate(Weight), max(MaskFalloff, MOB_EPS));
-	if (Falloff * Mask <= 0.0f)
+	if (Length * Mask <= MOB_EPS)
 	{
 		return float3(0.0f, 0.0f, 0.0f);
 	}
 
-	const float Force = saturate(length(Push.xyz));
-	const float Age = max(Push.w, 0.0f);
-	const float Envelope = exp(-Age * max(Damping, 0.0f));
-
-	// Which way it gets tipped. Standing exactly on the pivot has no direction to offer, so the
-	// disturber's own heading stands in.
-	const float3 Away = Dist > MOB_EPS ? Offset / Dist : normalize(float3(Push.xy, 0.0f) + float3(MOB_EPS, 0.0f, 0.0f));
-	const float3 Axis = cross(float3(0.0f, 0.0f, 1.0f), Away);
+	// Near enough linear until it closes on 1, and never past it.
+	const float Amount = Length / sqrt(sqrt(1.0f + Length * Length * Length * Length));
+	const float3 Axis = cross(float3(0.0f, 0.0f, 1.0f), float3(Lean / Length, 0.0f));
 
 	// From the pivot, so two plants side by side never ring together.
 	const float Phase = dot(Pivot, float3(0.031f, 0.047f, 0.0f));
 	const float Ring = sin(Time * Frequency + Phase);
-
-	const float Angle = radians((Bend + Wobble * Ring) * Force * Falloff * Envelope * Mask);
+	const float Angle = radians((Bend + Wobble * Ring) * Amount * Mask);
 
 	const float3 P = WorldPos - Pivot;
 	float S, C;
 	sincos(Angle, S, C);
 	return (P * C + cross(Axis, P) * S + Axis * dot(Axis, P) * (1.0f - C)) - P;
+}
+
+/**
+ * How far a leaf shrinks onto its pivot so somebody behind it can be seen, 0 to 1.
+ *
+ * Seen is where they are and how wide the hole round them is; a width of zero is nobody. Only leaves
+ * nearer the camera than they are count, and Soft is how far past the edge of the hole leaves are
+ * still shrinking.
+ */
+float MobSeeThrough(float3 Pivot, float3 Camera, float4 Seen, float Soft)
+{
+#if SHADOW_DEPTH_SHADER
+	// The plant's shadow stays whole.
+	return 0.0f;
+#else
+	const float3 Way = Seen.xyz - Camera;
+	const float Far = max(length(Way), MOB_EPS);
+	const float3 Dir = Way / Far;
+	const float Along = dot(Pivot - Camera, Dir);
+	const float Out = length(Pivot - Camera - Dir * Along);
+	const float Hole = 1.0f - smoothstep(Seen.w, Seen.w + max(Soft, MOB_EPS), Out);
+	const float InFront = saturate((Far - Along) / max(Seen.w, MOB_EPS));
+	return Hole * InFront * step(MOB_EPS, Seen.w);
+#endif
 }
 
 // ---------------------------------------------------------------------------

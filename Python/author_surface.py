@@ -61,6 +61,11 @@ SNOW_PARAM = 'Snow'
 # project has it - so a surface and a character reflect the same sky facing the same way.
 SKY_YAW_PARAM = 'SkyYaw'
 
+# The scene's wind, for foliage: direction times strength in XY (length 1 is an ordinary breeze), how
+# far its gusts have travelled in Z (cm), and in W how fast they travel while nothing advances Z.
+WIND_PARAM = 'Wind'
+WIND_DEFAULT = (1.0, 0.0, 0.0, 555.0)
+
 # Written by AMobTrampleVolume at runtime, which is what lets one render target be read without a
 # dynamic material instance anywhere in the chain. The landscape builder authors the collection.
 TRAMPLE_MPC = '/MobMaterials/MPC_MobTrample'
@@ -74,6 +79,8 @@ RUSTLE_MPC = '/MobMaterials/MPC_MobRustle'
 RUSTLE_SLOTS = 4
 RUSTLE_SPHERE_PARAM = 'Rustle%dSphere'
 RUSTLE_PUSH_PARAM = 'Rustle%dPush'
+RUSTLE_TAIL_PARAM = 'Rustle%dTail'
+SEEN_PARAM = 'Seen'
 INCLUDE_RUSTLE = True
 
 # Set by mob_recipe so a newly created collection can be written back onto the recipe.
@@ -771,19 +778,18 @@ return MobRainRipples(Normal, RippleA, RippleB, Puddle, Strength);
 """
 
 _CODE_WIND = """
-return MobWind(WorldPos, ObjectPos, Direction, Time, Strength, Speed,
-               FlutterStrength, FlutterSpeed, Weight);
+return MobWind(WorldPos, Pivot, Wind, Time, Strength, Speed, FlutterStrength, FlutterSpeed,
+               GustSize, Height, Weight, Vary);
 """
 
 # Every slot in one node. A Custom node emits its whole body, so a node per slot would be a copy of
 # the helper per slot.
 _CODE_RUSTLE = """
-float3 Offset = 0.0f;
+float2 Lean = 0.0f;
 %s
-return Offset;
+return MobRustle(WorldPos, Pivot, Lean, Weight, Time, Bend, Wobble, Frequency, MaskFalloff);
 """ % '\n'.join(
-    'Offset += MobRustle(WorldPos, Pivot, Sphere%d, Push%d, Weight, Time, Bend, Wobble, '
-    'Frequency, Damping, MaskFalloff);' % (i, i)
+    'Lean += MobRustleLean(Pivot, Sphere%d, Push%d, Tail%d, Damping);' % (i, i, i)
     for i in range(RUSTLE_SLOTS))
 
 _CODE_TRANSMISSION = """
@@ -802,6 +808,16 @@ RUSTLE_PIVOT_UV = 1
 _CODE_LEAF_PIVOT = """
 return float3(PivotXY.x, PivotXY.y, PivotZW.x);
 """
+
+_CODE_SEE_THROUGH = """
+return (Pivot - WorldPos - Moved) * MobSeeThrough(Pivot, Camera, Seen, Soft);
+"""
+
+SEE_THROUGH_DESC = (
+    'Shrinks away the leaves between the camera and whoever is at Seen in MPC_MobRustle, so a crown '
+    'never hides them. Its shadow stays whole.\n\n'
+    'Needs baked leaf pivots, as bRustlePerLeafPivot does. Does nothing until the game writes Seen.'
+)
 
 RUSTLE_PER_LEAF_DESC = (
     'Swings each leaf about its own stem instead of swinging the whole plant about its base.\n\n'
@@ -1204,7 +1220,7 @@ def build_functions():
 # ---------------------------------------------------------------------------
 
 def ensure_weather_parameters():
-    """Creates the weather collection if absent and makes sure it carries the wetness scalars.
+    """Creates the weather collection if absent and makes sure it carries the weather and the wind.
 
     Point WEATHER_MPC at a collection the project already uses if there is one: each collection
     costs a uniform buffer, so two floats do not deserve their own.
@@ -1233,6 +1249,17 @@ def ensure_weather_parameters():
 
     if added:
         mpc.set_editor_property('scalar_parameters', existing)
+
+    vectors = list(mpc.get_editor_property('vector_parameters'))
+    if WIND_PARAM not in [str(p.get_editor_property('parameter_name')) for p in vectors]:
+        p = unreal.CollectionVectorParameter()
+        p.set_editor_property('parameter_name', WIND_PARAM)
+        p.set_editor_property('default_value', unreal.LinearColor(*WIND_DEFAULT))
+        vectors.append(p)
+        added.append(WIND_PARAM)
+        mpc.set_editor_property('vector_parameters', vectors)
+
+    if added:
         save(mpc)
 
     # So the toolbar can find it, and so a second generate reuses this one rather than making
@@ -1306,7 +1333,8 @@ def ensure_rustle_parameters():
     for i in range(RUSTLE_SLOTS):
         # A zero radius is a slot nobody is in, which the falloff already resolves to no offset.
         for name, default in ((RUSTLE_SPHERE_PARAM % i, (0.0, 0.0, 0.0, 0.0)),
-                              (RUSTLE_PUSH_PARAM % i, (0.0, 0.0, 0.0, 0.0))):
+                              (RUSTLE_PUSH_PARAM % i, (0.0, 0.0, 0.0, 0.0)),
+                              (RUSTLE_TAIL_PARAM % i, (0.0, 0.0, 0.0, 0.0))):
             if name in names:
                 continue
             p = unreal.CollectionVectorParameter()
@@ -1314,6 +1342,12 @@ def ensure_rustle_parameters():
             p.set_editor_property('default_value', unreal.LinearColor(*default))
             existing.append(p)
             added.append(name)
+    if SEEN_PARAM not in names:
+        p = unreal.CollectionVectorParameter()
+        p.set_editor_property('parameter_name', SEEN_PARAM)
+        p.set_editor_property('default_value', unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+        existing.append(p)
+        added.append(SEEN_PARAM)
 
     if added:
         mpc.set_editor_property('vector_parameters', existing)
@@ -1889,8 +1923,10 @@ def build_master_material():
                      [('OutNormal', CMOT.CMOT_FLOAT3), ('OutRoughness', CMOT.CMOT_FLOAT1),
                       ('OutMask', CMOT.CMOT_FLOAT1)],
                      -100, 600, 'Accumulation')
-        if trample_mask is not None:
-            link(trample_mask, '', acc, 'Trample')
+        if trample_mask is None:
+            trample_mask = _expr(mat, unreal.MaterialExpressionConstant, -300, 1050)
+            trample_mask.set_editor_property('r', 0.0)
+        link(trample_mask, '', acc, 'Trample')
         link(_param_scalar(mat, 'Accumulation_TrampleErase', 1.0, GROUP_ACCUM, -600, 1060, 7,
                            desc='How completely a footprint clears the covering'),
              '', acc, 'TrampleErase')
@@ -2068,20 +2104,26 @@ def build_master_material():
     if FOLIAGE:
         time_node = _expr(mat, unreal.MaterialExpressionTime, -1000, 1200)
         wind = custom(mat, _CODE_WIND, CMOT.CMOT_FLOAT3,
-                      ['WorldPos', 'ObjectPos', 'Direction', 'Time', 'Strength', 'Speed',
-                       'FlutterStrength', 'FlutterSpeed', 'Weight'],
+                      ['WorldPos', 'Pivot', 'Wind', 'Time', 'Strength', 'Speed',
+                       'FlutterStrength', 'FlutterSpeed', 'GustSize', 'Height', 'Weight', 'Vary'],
                       [], -500, 1200, 'Wind')
         link(worldpos, '', wind, 'WorldPos')
-        link(objectpos, '', wind, 'ObjectPos')
+        # Object position is the bounds centre, halfway up a plant that isn't instanced
+        link(_fn_call(mat, '/Engine/Functions/Engine_MaterialFunctions02/WorldPositionOffset/ObjectPivotPoint',
+                      -1000, 1130), '', wind, 'Pivot')
         link(time_node, '', wind, 'Time')
-        link(_param_vector(mat, 'WindDirection', (1.0, 0.0, 0.0), GROUP_FOLIAGE, -1000, 1000, 0),
-             '', wind, 'Direction')
+        blowing = _expr(mat, unreal.MaterialExpressionCollectionParameter, -1000, 1000)
+        blowing.set_editor_property('collection', unreal.load_asset(WEATHER_MPC))
+        blowing.set_editor_property('parameter_name', WIND_PARAM)
+        link(blowing, '', wind, 'Wind')
         for name, default, sort in (('WindStrength', 6.0, 1), ('WindSpeed', 1.2, 2),
-                                    ('WindFlutterStrength', 2.5, 3), ('WindFlutterSpeed', 5.0, 4)):
+                                    ('WindFlutterStrength', 2.5, 3), ('WindFlutterSpeed', 5.0, 4),
+                                    ('WindGustSize', 1200.0, 5), ('WindHeight', 100.0, 6)):
             link(_param_scalar(mat, name, default, GROUP_FOLIAGE, -1000, 1050 + sort * 50, sort),
-                 '', wind, name.replace('Wind', '').replace('Flutter', 'Flutter'))
+                 '', wind, name.replace('Wind', ''))
         # Painted red is the sway weight; unpainted white already means the tips move most.
         link(vcol, 'R', wind, 'Weight')
+        link(vcol, 'G', wind, 'Vary')
 
         gate = _switch_param(mat, 'bWind', wind, '',
                              _expr(mat, unreal.MaterialExpressionConstant3Vector, -500, 1320),
@@ -2093,7 +2135,8 @@ def build_master_material():
             rustle_inputs = []
             for i in range(RUSTLE_SLOTS):
                 for pin, param in (('Sphere%d' % i, RUSTLE_SPHERE_PARAM % i),
-                                   ('Push%d' % i, RUSTLE_PUSH_PARAM % i)):
+                                   ('Push%d' % i, RUSTLE_PUSH_PARAM % i),
+                                   ('Tail%d' % i, RUSTLE_TAIL_PARAM % i)):
                     node = _expr(mat, unreal.MaterialExpressionCollectionParameter,
                                  -1200, 1900 + 60 * len(rustle_inputs))
                     node.set_editor_property('collection', rustle_collection)
@@ -2156,6 +2199,26 @@ def build_master_material():
             wpo_out = ''
             link(gate, '', wpo, 'A')
             link(rustle_gate, '', wpo, 'B')
+
+            see_through = custom(mat, _CODE_SEE_THROUGH, CMOT.CMOT_FLOAT3,
+                                 ['WorldPos', 'Moved', 'Pivot', 'Camera', 'Seen', 'Soft'],
+                                 [], 0, 1700, 'See through')
+            seen = _expr(mat, unreal.MaterialExpressionCollectionParameter, -300, 1750)
+            seen.set_editor_property('collection', rustle_collection)
+            seen.set_editor_property('parameter_name', SEEN_PARAM)
+            link(worldpos, '', see_through, 'WorldPos')
+            link(wpo, '', see_through, 'Moved')
+            link(leaf_pivot_ws, '', see_through, 'Pivot')
+            link(_expr(mat, unreal.MaterialExpressionCameraPositionWS, -300, 1700), '', see_through, 'Camera')
+            link(seen, '', see_through, 'Seen')
+            link(_param_scalar(mat, 'SeeThroughSoftness', 90.0, GROUP_FOLIAGE, -300, 1850, 25,
+                               desc='How far past the hole leaves are still shrinking, in cm.'),
+                 '', see_through, 'Soft')
+            shrunk = _expr(mat, unreal.MaterialExpressionAdd, 150, 1600)
+            link(wpo, '', shrunk, 'A')
+            link(see_through, '', shrunk, 'B')
+            wpo = _switch_param(mat, 'bSeeThrough', shrunk, '', wpo, '', GROUP_FOLIAGE, 300, 1550,
+                                desc=SEE_THROUGH_DESC)
 
         wind_wpo = (wpo, wpo_out)
 
@@ -2371,7 +2434,7 @@ _SWITCH_DEFAULTS = {
     'bWetness': False, 'bColorVariation': False, 'bMacroVariation': False, 'bEmissive': False,
     'bDetail': False, 'bPrimitiveData': False, 'bDebug': False,
     'bAccumulation': False, 'bRipples': False, 'bWind': False, 'bRustle': False,
-    'bRustlePerLeafPivot': False,
+    'bRustlePerLeafPivot': False, 'bSeeThrough': False,
 }
 
 
@@ -2397,7 +2460,7 @@ def build_material_instances():
                 continue
             if switch == 'bWind' and not FOLIAGE:
                 continue
-            if switch in ('bRustle', 'bRustlePerLeafPivot') and not (FOLIAGE and INCLUDE_RUSTLE):
+            if switch in ('bRustle', 'bRustlePerLeafPivot', 'bSeeThrough') and not (FOLIAGE and INCLUDE_RUSTLE):
                 continue
             MEL.set_material_instance_static_switch_parameter_value(
                 mi, switch, bool(overrides.get(switch, default)))

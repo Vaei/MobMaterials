@@ -10,6 +10,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #if UE_ENABLE_DEBUG_DRAWING
 #include "DrawDebugHelpers.h"
@@ -39,6 +40,17 @@ namespace
 	FName PushParameter(int32 Slot)
 	{
 		return FName(*FString::Printf(TEXT("Rustle%dPush"), Slot));
+	}
+
+	FName TailParameter(int32 Slot)
+	{
+		return FName(*FString::Printf(TEXT("Rustle%dTail"), Slot));
+	}
+
+	/** The share of the way to go this frame, for something that closes most of a gap in Seconds. */
+	float EaseAlpha(float DeltaTime, float Seconds)
+	{
+		return Seconds > UE_KINDA_SMALL_NUMBER ? 1.f - FMath::Exp(-DeltaTime / Seconds) : 1.f;
 	}
 }
 
@@ -84,9 +96,15 @@ void UMobRustleSubsystem::UnregisterDisturber(UMobRustleDisturbanceComponent* Di
 	const int32 Slot = FindSlotFor(Disturber);
 	if (Slot != INDEX_NONE)
 	{
-		Slots[Slot].Owner = nullptr;
-		Slots[Slot].Remaining = GetDefault<UMobRustleSettings>()->ReleaseLifetime;
+		ReleaseSlot(Slots[Slot]);
 	}
+}
+
+void UMobRustleSubsystem::ReleaseSlot(FMobRustleSlot& Slot)
+{
+	Slot.LastOwner = Slot.Owner;
+	Slot.Owner = nullptr;
+	Slot.Remaining = GetDefault<UMobRustleSettings>()->ReleaseLifetime;
 }
 
 void UMobRustleSubsystem::AddRustleImpulse(const UObject* WorldContextObject,
@@ -98,40 +116,21 @@ void UMobRustleSubsystem::AddRustleImpulse(const UObject* WorldContextObject,
 		return;
 	}
 
-	int32 Best = INDEX_NONE;
-	float Stalest = TNumericLimits<float>::Max();
-	for (int32 Index = 0; Index < NumSlots; ++Index)
+	for (FMobRustleSlot& Slot : Subsystem->Slots)
 	{
-		const FMobRustleSlot& Slot = Subsystem->Slots[Index];
-		if (Slot.Owner.IsValid())
+		if (Slot.Owner.IsValid() || !Slot.IsEmpty())
 		{
 			continue;
 		}
-		if (Slot.IsEmpty())
-		{
-			Best = Index;
-			break;
-		}
-		if (Slot.Remaining < Stalest)
-		{
-			Stalest = Slot.Remaining;
-			Best = Index;
-		}
-	}
 
-	if (Best == INDEX_NONE)
-	{
+		Slot = FMobRustleSlot();
+		Slot.Location = WorldLocation;
+		Slot.Tail = WorldLocation;
+		Slot.Radius = Radius;
+		Slot.PushTarget = Push;
+		Slot.Remaining = GetDefault<UMobRustleSettings>()->ImpulseLifetime;
 		return;
 	}
-
-	FMobRustleSlot& Slot = Subsystem->Slots[Best];
-	Slot.Owner = nullptr;
-	Slot.Location = WorldLocation;
-	Slot.Radius = Radius;
-	Slot.Push = Push;
-	Slot.Age = 0.f;
-	Slot.Fade = 1.f;
-	Slot.Remaining = GetDefault<UMobRustleSettings>()->ImpulseLifetime;
 }
 
 int32 UMobRustleSubsystem::FindSlotFor(const UMobRustleDisturbanceComponent* Disturber) const
@@ -234,13 +233,11 @@ void UMobRustleSubsystem::AssignSlots()
 
 	// Anyone who has lost their place is released rather than cut off, for the same reason
 	// unregistering releases: what leaves a bush has to leave it moving.
-	const float ReleaseLifetime = GetDefault<UMobRustleSettings>()->ReleaseLifetime;
 	for (FMobRustleSlot& Slot : Slots)
 	{
 		if (Slot.Owner.IsValid() && !Wanted.Contains(Slot.Owner))
 		{
-			Slot.Owner = nullptr;
-			Slot.Remaining = ReleaseLifetime;
+			ReleaseSlot(Slot);
 		}
 	}
 
@@ -251,56 +248,84 @@ void UMobRustleSubsystem::AssignSlots()
 			continue;
 		}
 
-		// An empty slot first, then the ringing slot with the least left in it. An owned slot is
-		// never taken, or two bodies close together would trade one slot back and forth.
+		// Their own slot if it is still ringing, then an empty one. Failing both, the slot with the least
+		// left in it is asked to clear, because taking it now would snap its plants upright.
 		int32 Best = INDEX_NONE;
-		float Stalest = TNumericLimits<float>::Max();
+		int32 Stalest = INDEX_NONE;
 		for (int32 Index = 0; Index < NumSlots; ++Index)
 		{
-			if (Slots[Index].Owner.IsValid())
+			const FMobRustleSlot& Slot = Slots[Index];
+			if (Slot.Owner.IsValid())
 			{
 				continue;
 			}
-			if (Slots[Index].IsEmpty())
+			if (!Slot.IsEmpty() && Slot.LastOwner == Disturber)
 			{
 				Best = Index;
 				break;
 			}
-			if (Slots[Index].Remaining < Stalest)
+			if (Slot.IsEmpty())
 			{
-				Stalest = Slots[Index].Remaining;
-				Best = Index;
+				Best = Best == INDEX_NONE ? Index : Best;
+			}
+			else if (!Slot.bWanted && (Stalest == INDEX_NONE || Slot.Remaining < Slots[Stalest].Remaining))
+			{
+				Stalest = Index;
 			}
 		}
 
-		if (Best == INDEX_NONE)
+		if (Best != INDEX_NONE)
 		{
-			break;
+			FMobRustleSlot& Slot = Slots[Best];
+			if (Slot.IsEmpty())
+			{
+				Slot = FMobRustleSlot();
+				Slot.Location = Disturber->GetComponentLocation();
+				Slot.Tail = Slot.Location;
+			}
+			Slot.Owner = Disturber;
+			Slot.bWanted = false;
 		}
-
-		Slots[Best].Owner = Disturber;
-		Slots[Best].Age = 0.f;
+		else if (Stalest != INDEX_NONE)
+		{
+			Slots[Stalest].bWanted = true;
+		}
 	}
 }
 
 void UMobRustleSubsystem::TickSlots(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MobRustleSubsystem::TickSlots);
+
 	const UMobRustleSettings* Settings = GetDefault<UMobRustleSettings>();
-	const float SettleSpeed = Settings->SettleSpeed;
 	const float FadeSeconds = FMath::Max(Settings->ReleaseFadeSeconds, UE_KINDA_SMALL_NUMBER);
+	const float HandoverSeconds = FMath::Max(Settings->HandoverSeconds, UE_KINDA_SMALL_NUMBER);
+	const float PushAlpha = EaseAlpha(DeltaTime, Settings->PushEaseSeconds);
+	const float WakeAlpha = EaseAlpha(DeltaTime, Settings->WakeSeconds);
 
 	for (FMobRustleSlot& Slot : Slots)
 	{
 		if (const UMobRustleDisturbanceComponent* Owner = Slot.Owner.Get())
 		{
-			Slot.Location = Owner->GetComponentLocation();
+			const FVector Location = Owner->GetComponentLocation();
 			Slot.Radius = Owner->GetWorldRadius();
-			Slot.Push = Owner->GetPush();
-			Slot.Fade = 1.f;
 
-			// Held at nothing while they are still moving, which is what keeps a plant parted around
-			// somebody walking through it instead of settling under their feet.
-			Slot.Age = Owner->GetSpeed() > SettleSpeed ? 0.f : Slot.Age + DeltaTime;
+			// Moved in one frame rather than walked there, so there is no wake between the two places.
+			if (FVector::DistSquared(Location, Slot.Location) > FMath::Square(Slot.Radius * 2.f))
+			{
+				Slot.Tail = Location;
+				Slot.Push = FVector::ZeroVector;
+			}
+
+			Slot.Location = Location;
+			Slot.Tail = FMath::Lerp(Slot.Tail, Location, WakeAlpha);
+			Slot.PushTarget = Owner->GetPush();
+			Slot.Push = FMath::Lerp(Slot.Push, Slot.PushTarget, PushAlpha);
+
+			// Taken back to nothing rather than set to it, because a slot that was settling still has
+			// plants part of the way up.
+			Slot.Age = FMath::Lerp(Slot.Age, 0.f, PushAlpha);
+			Slot.Fade = FMath::Lerp(Slot.Fade, 1.f, PushAlpha);
 			continue;
 		}
 
@@ -309,11 +334,19 @@ void UMobRustleSubsystem::TickSlots(float DeltaTime)
 			continue;
 		}
 
+		Slot.Push = FMath::Lerp(Slot.Push, Slot.PushTarget, PushAlpha);
 		Slot.Age += DeltaTime;
 		Slot.Remaining -= DeltaTime;
-		Slot.Fade = FMath::Clamp(Slot.Remaining / FadeSeconds, 0.f, 1.f);
+		if (Slot.bWanted)
+		{
+			Slot.Fade -= DeltaTime / HandoverSeconds;
+		}
+		else if (Slot.Remaining < FadeSeconds)
+		{
+			Slot.Fade = FMath::Min(Slot.Fade, Slot.Remaining / FadeSeconds);
+		}
 
-		if (Slot.Remaining <= 0.f)
+		if (Slot.Fade <= 0.f || Slot.Remaining <= 0.f)
 		{
 			Slot = FMobRustleSlot();
 		}
@@ -329,6 +362,7 @@ void UMobRustleSubsystem::PublishSlots() const
 			Slot.Location.X, Slot.Location.Y, Slot.Location.Z, Slot.Radius));
 		const FVector Push = Slot.Push * Slot.Fade;
 		SetVector(PushParameter(Index), FLinearColor(Push.X, Push.Y, Push.Z, Slot.Age));
+		SetVector(TailParameter(Index), FLinearColor(Slot.Tail.X, Slot.Tail.Y, Slot.Tail.Z, 0.f));
 	}
 }
 

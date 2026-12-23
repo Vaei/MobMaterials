@@ -65,17 +65,22 @@ If foliage goes flat and dark the moment <code>bTransmissionMap</code> is ticked
 
 <h2>Wind</h2>
 
-<p>Two scales of motion on world position offset, weighted by height above the object pivot so the base stays planted and the tips move. Vertex red scales the whole thing, so a mesh can say which parts are allowed to bend.</p>
+<p>Plants lean downwind, gusts travel across the level and bend them further, and the leaves flutter more as the wind gets stronger. Vertex red sets how far each point can move, from 0 at the root to 1 at the tip. Vertex green is a random value per leaf, so the leaves don't flutter together.</p>
+
+<p>The wind comes from the <code>Wind</code> vector in <code>MPC_MobWeather</code>. X and Y are the direction multiplied by the strength, where a length of 1 is an ordinary breeze. Z is how far the gusts have travelled, in cm. W is how fast they travel by themselves, in cm/s.</p>
+
+<p>Plants move with the default values. To change the wind while the game runs, set W to 0 and add the wind speed times the frame time to Z on each frame. If you only change W, the gusts jump.</p>
 
 <div class="tw"><table>
 <thead><tr><th>Parameter</th><th>Default</th><th></th></tr></thead>
 <tbody>
 <tr><td><code>bWind</code></td><td>-</td><td>the switch</td></tr>
-<tr><td><code>WindDirection</code></td><td><code>1, 0, 0</code></td><td>world space. One direction for the whole scene</td></tr>
-<tr><td><code>WindStrength</code></td><td><code>6</code></td><td>the slow, large sway</td></tr>
-<tr><td><code>WindSpeed</code></td><td><code>1.2</code></td><td></td></tr>
-<tr><td><code>WindFlutterStrength</code></td><td><code>2.5</code></td><td>the fast, small motion at the tips</td></tr>
-<tr><td><code>WindFlutterSpeed</code></td><td><code>5</code></td><td></td></tr>
+<tr><td><code>WindStrength</code></td><td><code>6</code></td><td>how far a gust bends the plant in an ordinary breeze, in cm</td></tr>
+<tr><td><code>WindSpeed</code></td><td><code>1.2</code></td><td>how fast the plant sways while it is bent</td></tr>
+<tr><td><code>WindFlutterStrength</code></td><td><code>2.5</code></td><td>how far the leaves flutter across the wind, in cm</td></tr>
+<tr><td><code>WindFlutterSpeed</code></td><td><code>5</code></td><td>how fast the leaves flutter</td></tr>
+<tr><td><code>WindGustSize</code></td><td><code>1200</code></td><td>the distance between gusts, in cm</td></tr>
+<tr><td><code>WindHeight</code></td><td><code>100</code></td><td>the height where a plant without painted red moves in full, in cm. Set it to 1 when red is painted from root to tip</td></tr>
 </tbody>
 </table></div>
 
@@ -91,7 +96,7 @@ If foliage goes flat and dark the moment <code>bTransmissionMap</code> is ticked
 <thead><tr><th>Parameter</th><th>Default</th><th></th></tr></thead>
 <tbody>
 <tr><td><code>bRustle</code></td><td>-</td><td>the switch. Adds to the same WPO pin as wind</td></tr>
-<tr><td><code>RustleBend</code></td><td><code>18</code></td><td>how far a plant leans out of the way</td></tr>
+<tr><td><code>RustleBend</code></td><td><code>18</code></td><td>how far a plant leans out of the way, in degrees. Several bodies in one plant bend it no further than this</td></tr>
 <tr><td><code>RustleWobble</code></td><td><code>7</code></td><td>how far it overshoots on the way back</td></tr>
 <tr><td><code>RustleFrequency</code></td><td><code>7</code></td><td>how fast it rings</td></tr>
 <tr><td><code>RustleDamping</code></td><td><code>0.8</code></td><td>how quickly the ring dies</td></tr>
@@ -118,7 +123,16 @@ If foliage goes flat and dark the moment <code>bTransmissionMap</code> is ticked
 </tbody>
 </table></div>
 
-<p>For a one-off - an arrow, a landing, an explosion - call <code>AddRustleImpulse</code> on <code>UMobRustleSubsystem</code> with a location, a radius and a push vector. No component needed.</p>
+<p>For a one-off - an arrow, a landing, an explosion - call <code>AddRustleImpulse</code> on <code>UMobRustleSubsystem</code> with a location, a radius and a push vector. No component needed. It does nothing while all four slots are busy.</p>
+
+<div class="tw"><table>
+<thead><tr><th>In Project Settings</th><th>Default</th><th></th></tr></thead>
+<tbody>
+<tr><td><b>Wake Seconds</b></td><td><code>0.45</code> s</td><td>how long plants take to stand back up behind somebody. Raise it if they spring back too fast</td></tr>
+<tr><td><b>Push Ease Seconds</b></td><td><code>0.1</code> s</td><td>how long a push takes to build, turn or ease off</td></tr>
+<tr><td><b>Handover Seconds</b></td><td><code>0.3</code> s</td><td>how long a settling plant takes to clear when another body needs its slot</td></tr>
+</tbody>
+</table></div>
 
 <div class="important">
 There are <b>four slots</b>. The disturbers nearest the camera win. That is the right answer for a duel and the wrong one for a crowd, so do not put a disturber on every AI in a battle.
@@ -134,6 +148,17 @@ There are <b>four slots</b>. The disturbers nearest the camera win. That is the 
 </table></div>
 
 <div data-shot="foliage.rustle"></div>
+
+<h2>Seeing somebody behind a tree</h2>
+
+<p>Leaves between the camera and a character shrink out of the way, so a crown never hides them. The tree's shadow stays whole.</p>
+
+<ol>
+<li>Bake leaf pivots into the mesh and turn on <code>bSeeThrough</code> on its leaf material.</li>
+<li>Every frame, write the character's position into <code>Seen</code> in <code>MPC_MobRustle</code>, with the hole's radius in cm as alpha. Alpha 0 turns it off.</li>
+</ol>
+
+<p>If part of a crown stays solid, that part has no baked pivots or its material has the switch off. <code>SeeThroughSoftness</code> sets how gradually leaves shrink round the hole.</p>
 
 <h2>Cost</h2>
 
@@ -154,7 +179,7 @@ The cheapest thing you can do for foliage performance is not in this material. F
 <li>The foliage master is a separate recipe, not a switch on the surface one.</li>
 <li><code>OpacityMask</code> points at a texture that actually has alpha.</li>
 <li><code>Layer0_CRT</code> blue is transmission, not metallic, and the shape reads against the sun.</li>
-<li>Wind direction matches whatever the sky and the rest of the scene say it is.</li>
+<li><code>Wind</code> in <code>MPC_MobWeather</code> points the same way as the wind in the rest of the scene.</li>
 <li>Rustle disturbers exist on the player and a handful of others, not on everything.</li>
 <li>Cards were reduced before the shader was blamed.</li>
 </ul>

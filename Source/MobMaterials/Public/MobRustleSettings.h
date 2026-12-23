@@ -63,5 +63,25 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category="Rustle", meta=(ClampMin="0", ForceUnits="cm/s"))
 	float SettleSpeed = 20.f;
 
+	/**
+	 * How long a push takes to build, turn or ease off.
+	 *
+	 * Lower is snappier. At 0 a plant reaches its full lean in one frame.
+	 */
+	UPROPERTY(EditAnywhere, Config, Category="Rustle", meta=(ClampMin="0", ForceUnits="s"))
+	float PushEaseSeconds = 0.1f;
+
+	/**
+	 * How long a plant takes to stand back up behind somebody walking through.
+	 *
+	 * This is the wake trailing them. At 0 a plant stands up as soon as they are out of reach.
+	 */
+	UPROPERTY(EditAnywhere, Config, Category="Rustle", meta=(ClampMin="0", ForceUnits="s"))
+	float WakeSeconds = 0.45f;
+
+	/** How long a settling slot takes to clear when somebody else needs it. */
+	UPROPERTY(EditAnywhere, Config, Category="Rustle", meta=(ClampMin="0", ForceUnits="s"))
+	float HandoverSeconds = 0.3f;
+
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
 };

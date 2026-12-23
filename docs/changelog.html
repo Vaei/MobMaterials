@@ -30,6 +30,11 @@
 <li><b>Wire Landscape Runtime Virtual Textures</b> turns on <b>Virtual Texture Render With Quad</b> on a landscape that isn't rotated. Its pages are quicker to draw.</li>
 <li>You can cook a lighter landscape for slow devices in <b>Project Settings &rarr; Plugins &rarr; Mob Landscape</b>. See <a href="landscape.html">Landscape</a>.</li>
 <li>With shaped edges on, a layer such as gravel can be scattered along the edges of another with <b>Edge Border Layer</b>.</li>
+<li>Fixed masters with accumulation on and trample off failing to compile. Regenerate them.</li>
+<li>Leaves can shrink out of the way of a character behind them. Turn on <code>bSeeThrough</code> and see <a href="foliage.html">Foliage</a>. Regenerate foliage masters.</li>
+<li>Foliage no longer snaps when somebody walks through it, and several bodies in one plant no longer bend it past <code>RustleBend</code>. Regenerate foliage masters.</li>
+<li><b>Wake Seconds</b>, <b>Push Ease Seconds</b> and <b>Handover Seconds</b> in <b>Project Settings &rarr; Plugins &rarr; Mob Rustle</b>.</li>
+<li>Foliage leans downwind and gusts travel across it. The wind comes from <code>Wind</code> in <code>MPC_MobWeather</code>, which replaces <code>WindDirection</code>. Regenerate foliage masters, then check <code>WindStrength</code> on your instances.</li>
 </ul>
 
 <h2>1.2.0</h2>

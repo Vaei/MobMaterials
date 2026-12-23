@@ -22,8 +22,17 @@ struct FMobRustleSlot
 	/** Whose slot this is, or null for a slot left ringing after its disturber has gone. */
 	TWeakObjectPtr<UMobRustleDisturbanceComponent> Owner;
 
+	/** Who left it ringing. They take the same slot back if they move again before it settles. */
+	TWeakObjectPtr<UMobRustleDisturbanceComponent> LastOwner;
+
 	FVector Location = FVector::ZeroVector;
+
+	/** What is published. Eased towards PushTarget, so nothing a plant leans by ever starts or turns in one frame. */
 	FVector Push = FVector::ZeroVector;
+	FVector PushTarget = FVector::ZeroVector;
+
+	/** Where the wake ends. It follows Location, and stays put once the disturber stops. */
+	FVector Tail = FVector::ZeroVector;
 
 	/** Zero means the slot is empty, which the material's falloff already resolves to no offset. */
 	float Radius = 0.f;
@@ -32,6 +41,9 @@ struct FMobRustleSlot
 
 	/** Seconds an unowned slot has left before it is free again. Unused while owned. */
 	float Remaining = 0.f;
+
+	/** Somebody else is waiting for it, so it fades out early. */
+	bool bWanted = false;
 
 	/** What the push is scaled by on its way out, so a slot never leaves with anything still in it. */
 	float Fade = 1.f;
@@ -64,8 +76,8 @@ public:
 	 * Kicks the foliage at a world position once, with no component behind it.
 	 *
 	 * For a blade going through a hedge, an arrow landing in a bush, anything that disturbs a plant
-	 * and then is not there any more. Takes an empty slot if there is one and the stalest ringing
-	 * slot if there is not; it never takes a slot off a body that is standing in something.
+	 * and then is not there any more. Takes an empty slot, and does nothing when there is none:
+	 * taking one that is still ringing would snap that plant upright.
 	 *
 	 * @param Radius    World units the kick reaches
 	 * @param Push      Which way and how far, in world units at the centre
@@ -104,11 +116,14 @@ protected:
 
 	void TickSlots(float DeltaTime);
 
-	/** Writes every slot, whether or not it changed. Eight vectors is cheaper than tracking eight. */
+	/** Writes every slot, whether or not it changed. Twelve vectors is cheaper than tracking twelve. */
 	void PublishSlots() const;
 
 	/** Empties every slot and publishes that, so nothing is left leaning when the field is turned off. */
 	void ClearSlots();
+
+	/** Gives a slot up to settle on its own. */
+	static void ReleaseSlot(FMobRustleSlot& Slot);
 
 	int32 FindSlotFor(const UMobRustleDisturbanceComponent* Disturber) const;
 
